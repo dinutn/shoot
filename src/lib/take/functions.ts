@@ -1,0 +1,1125 @@
+import { createServerFn } from "@tanstack/react-start";
+import jpegJs from "jpeg-js";
+import { parseGrokPost, grokPostTarget, isGrokImageUrl } from "@/lib/take/grok-link";
+import {
+  captionFromDescription,
+  extractCarouselImages,
+  extractImageUrls,
+  handleFromMeta,
+  instagramTarget,
+  isAllowedImageHost,
+  isInstagramHost,
+  metaContent,
+  pickBestImages,
+} from "@/lib/take/ig-parse";
+import { SCENE_PARTS, normalizeLight, normalizeRatio, type Analysis, type AspectId, type LightMode, type LightRatio, type ScenePartId } from "@/lib/take/types";
+
+const UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
+const ASPECTS = new Set<AspectId>(["1:1", "3:4", "9:16"]);
+const SCENE_USES = Object.fromEntries(SCENE_PARTS.map((part) => [part.id, part.uses])) as Record<ScenePartId, string>;
+
+type XaiResult = { ok: true; json: unknown } | { ok: false; error: string };
+
+function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
+function coded(code: string, reason: string): string {
+  let clean = reason.replace(/^GEN-[A-Z0-9]+\s·\s/, "").trim();
+  if (/abort|timeout/i.test(clean)) {
+    clean =
+      code === "READ"
+        ? "Reading the reference timed out."
+        : "The image service timed out before the photograph was finished.";
+  } else if (/fetch failed|network|econnreset|socket|other side closed/i.test(clean)) {
+    clean = "The connection to the image service dropped.";
+  }
+  return `GEN-${code} · ${clean}`.slice(0, 420);
+}
+
+function readError(json: unknown, status: number): string {
+  let reason = "";
+  if (json && typeof json === "object") {
+    const record = json as { error?: { message?: string; code?: string } | string; message?: string; code?: string };
+    if (typeof record.error === "string" && record.error) reason = record.error;
+    else if (record.error && typeof record.error === "object" && record.error.message) reason = record.error.message;
+    else if (typeof record.message === "string") reason = record.message;
+    const apiCode =
+      (record.error && typeof record.error === "object" && record.error.code) ||
+      (typeof record.code === "string" ? record.code : "");
+    if (apiCode && reason) reason = `${apiCode}: ${reason}`;
+  }
+  if (!reason && (status === 401 || status === 403)) reason = "Image generation isn’t available right now.";
+  if (!reason && status === 429) reason = "The image service is busy. Wait a moment and try again.";
+  if (!reason) reason = "The image service returned an error.";
+  return coded(String(status), reason);
+}
+
+async function xai(path: string, body: unknown, timeoutMs = 90_000): Promise<XaiResult> {
+  const apiKey = process.env.XAI_API_KEY;
+  if (!apiKey) return { ok: false, error: coded("KEY", "Image generation isn’t available in this preview yet.") };
+  let response: Response;
+  try {
+    response = await fetch(`https://api.x.ai/v1${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await response.text();
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    if (!response.ok) return { ok: false, error: readError(json, response.status) };
+    return { ok: true, json };
+  } catch (error) {
+    return { ok: false, error: coded("NET", errorMessage(error, "The image service didn’t respond.")) };
+  }
+}
+
+function messageText(json: unknown): string {
+  if (!json || typeof json !== "object") return "";
+  const choice = (json as { choices?: { message?: { content?: unknown } }[] }).choices?.[0];
+  const content = choice?.message?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object" && "text" in part && typeof part.text === "string") return part.text;
+        return "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+function extractJson(text: string): unknown {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("Couldn’t structure that reading. Try again.");
+  return JSON.parse(text.slice(start, end + 1));
+}
+
+function asText(value: unknown, fallback = "Unclear from these photos"): string {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 500) : fallback;
+}
+
+function asScore(value: unknown): number | null {
+  const number = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(number)) return null;
+  return Math.max(0, Math.min(100, Math.round(number)));
+}
+
+function asMeasure(value: unknown, min: number, max: number): number | null {
+  const number = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(number)) return null;
+  const rounded = Math.round(number);
+  if (rounded < min || rounded > max) return null;
+  return rounded;
+}
+
+function assertDataUrl(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("data:image/")) throw new Error(`${label} isn’t a photo.`);
+  if (trimmed.length > 2_000_000) throw new Error(`${label} is too large. Use a smaller photo.`);
+  return trimmed;
+}
+
+async function fetchHtml(url: string): Promise<{ html: string; finalUrl: string; status: number }> {
+  const response = await fetch(url, {
+    redirect: "follow",
+    headers: {
+      "User-Agent": UA,
+      Accept: "text/html,application/xhtml+xml",
+      "Accept-Language": "en-US,en;q=0.9",
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+  return { html: await response.text(), finalUrl: response.url, status: response.status };
+}
+
+async function resolveMediaUrl(mediaUrl: string): Promise<string | null> {
+  try {
+    const response = await fetch(mediaUrl, {
+      redirect: "follow",
+      headers: { "User-Agent": UA, Accept: "image/avif,image/webp,image/*,*/*" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const type = response.headers.get("content-type") ?? "";
+    if (response.ok && type.startsWith("image/") && isAllowedImageHost(response.url)) return response.url;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+async function downloadImage(url: string, allow: (raw: string) => boolean): Promise<string> {
+  if (!allow(url)) throw new Error("That image host isn’t allowed.");
+  const response = await fetch(url, {
+    redirect: "follow",
+    headers: { "User-Agent": UA, Accept: "image/avif,image/webp,image/*,*/*" },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok || !allow(response.url)) throw new Error("Couldn’t download that image.");
+  const type = (response.headers.get("content-type") ?? "").split(";")[0] || "";
+  if (!type.startsWith("image/")) throw new Error("That link isn’t an image.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > 8_000_000) throw new Error("That image is too large.");
+  return bytesToDataUrl(bytes, type);
+}
+
+function publicImageUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:") return false;
+    const host = url.hostname.toLowerCase();
+    if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false;
+    if (/^(10\.|127\.|0\.0\.0\.0|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function imageJsonToDataUrl(json: unknown): Promise<string> {
+  const record = json as { data?: { b64_json?: string; url?: string }[]; url?: string };
+  const first = record?.data?.[0];
+  if (first?.b64_json) return `data:image/jpeg;base64,${first.b64_json}`;
+  const remote = first?.url || record?.url;
+  if (remote && remote.startsWith("https://")) {
+    const response = await fetch(remote, { signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) throw new Error("Couldn’t download the generated image.");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const mime = (response.headers.get("content-type") ?? "image/jpeg").split(";")[0] || "image/jpeg";
+    return bytesToDataUrl(bytes, mime);
+  }
+  throw new Error("The image service returned nothing.");
+}
+
+export const fetchInstagram = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object" || typeof (input as { url?: unknown }).url !== "string") {
+      throw new Error("Paste a link first.");
+    }
+    const url = (input as { url: string }).url.trim();
+    if (!url) throw new Error("Paste a link first.");
+    if (url.length > 600) throw new Error("That link is too long.");
+    return { url };
+  })
+  .handler(async ({ data }) => {
+    try {
+      let target = instagramTarget(data.url);
+      if (!target.ok && isInstagramHost(data.url)) {
+        const hopped = await fetchHtml(data.url);
+        target = instagramTarget(hopped.finalUrl);
+        if (!target.ok) {
+          const found = hopped.html.match(/instagram\.com\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i);
+          if (found?.[1]) target = instagramTarget(`https://www.instagram.com/p/${found[1]}/`);
+        }
+      }
+      if (!target.ok) return { ok: false as const, error: target.error };
+      if (target.type === "cdn") {
+        return { ok: true as const, images: [target.imageUrl], caption: "", handle: "" };
+      }
+      const embed = await fetchHtml(target.embedUrl).catch(() => null);
+      let sidecar = embed ? extractCarouselImages(embed.html) : [];
+      if (sidecar.length < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        const again = await fetchHtml(target.embedUrl).catch(() => null);
+        const more = again ? extractCarouselImages(again.html) : [];
+        if (more.length > sidecar.length) sidecar = more;
+      }
+      const page = sidecar.length > 1 ? null : await fetchHtml(target.pageUrl).catch(() => null);
+      if (!sidecar.length && page && (page.status === 404 || page.status === 401 || page.status === 403)) {
+        return { ok: false as const, error: "Instagram wouldn’t open that post. It may be private or removed." };
+      }
+      if (!sidecar.length && page) sidecar = extractCarouselImages(page.html);
+      const media = await resolveMediaUrl(target.mediaUrl);
+      const urls = sidecar.length
+        ? [...sidecar, ...(media ? [media] : [])]
+        : [
+            ...(page ? extractImageUrls(page.html) : []),
+            ...(embed ? extractImageUrls(embed.html) : []),
+            ...(media ? [media] : []),
+          ];
+      const images = pickBestImages(urls, 20);
+      if (!images.length) {
+        return {
+          ok: false as const,
+          error: "No stills on that link. Private posts, some reels, and profiles don’t expose frames. Upload the pictures instead.",
+        };
+      }
+      const description = page ? metaContent(page.html, "og:description") || metaContent(page.html, "name=\"description\"") : "";
+      const title = page ? metaContent(page.html, "og:title") : "";
+      return {
+        ok: true as const,
+        images,
+        caption: captionFromDescription(description),
+        handle: handleFromMeta(title, description),
+      };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t read that Instagram link.") };
+    }
+  });
+
+export const pullImage = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object" || typeof (input as { url?: unknown }).url !== "string") {
+      throw new Error("Missing image.");
+    }
+    const url = (input as { url: string }).url.trim();
+    if (!isAllowedImageHost(url)) throw new Error("That image host isn’t allowed.");
+    return { url };
+  })
+  .handler(async ({ data }) => {
+    try {
+      return { ok: true as const, dataUrl: await downloadImage(data.url, isAllowedImageHost) };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t download that image.") };
+    }
+  });
+
+export const pullPublicImage = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object" || typeof (input as { url?: unknown }).url !== "string") {
+      throw new Error("Missing image.");
+    }
+    const url = (input as { url: string }).url.trim();
+    if (!publicImageUrl(url)) throw new Error("Use a public https image link.");
+    return { url };
+  })
+  .handler(async ({ data }) => {
+    try {
+      return { ok: true as const, dataUrl: await downloadImage(data.url, publicImageUrl) };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t download that image.") };
+    }
+  });
+
+export const readGrokImagine = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object" || typeof (input as { url?: unknown }).url !== "string") {
+      throw new Error("Paste a Grok Imagine link.");
+    }
+    const url = (input as { url: string }).url.trim();
+    if (!url) throw new Error("Paste a Grok Imagine link.");
+    return { url };
+  })
+  .handler(async ({ data }) => {
+    try {
+      const target = grokPostTarget(data.url);
+      if (!target) return { ok: false as const, error: "Paste a Grok Imagine image or video link." };
+      const page = await fetchHtml(`https://grok.com/imagine/post/${target.id}`);
+      const jsonStart = page.html.indexOf("{");
+      let parsed = null;
+      const match = page.html.match(/<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/i);
+      if (match?.[1]) {
+        try {
+          parsed = parseGrokPost(JSON.parse(match[1]), target.seed);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (!parsed && jsonStart >= 0) {
+        try {
+          parsed = parseGrokPost(JSON.parse(page.html.slice(jsonStart)), target.seed);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (!parsed) return { ok: false as const, error: "Couldn’t read that Grok Imagine link." };
+      let posterDataUrl = "";
+      if (parsed.posterUrl && isGrokImageUrl(parsed.posterUrl)) {
+        posterDataUrl = await downloadImage(parsed.posterUrl, isGrokImageUrl).catch(() => "");
+      }
+      const references: { label: string; dataUrl: string }[] = [];
+      for (const reference of parsed.references) {
+        if (!isGrokImageUrl(reference.url)) continue;
+        const dataUrl = await downloadImage(reference.url, isGrokImageUrl).catch(() => "");
+        if (dataUrl) references.push({ label: reference.label, dataUrl });
+      }
+      return {
+        ok: true as const,
+        kind: parsed.kind,
+        seed: parsed.seed,
+        visualIdentity: parsed.visualIdentity,
+        voice: parsed.voice,
+        model: parsed.model,
+        prompt: parsed.prompt,
+        posterDataUrl,
+        references,
+      };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t read that Grok Imagine link.") };
+    }
+  });
+
+function emptyAnalysis(reason: string): Analysis {
+  return {
+    refused: true,
+    reason,
+    face: { shape: "", eyes: "", brows: "", nose: "", lips: "", skin: "", marks: "" },
+    hair: { type: "", length: "", color: "", texture: "", style: "" },
+    body: { type: "", build: "", proportions: "" },
+    stature: { heightCm: null, weightKg: null, note: "" },
+    presentation: "",
+    brief: "",
+    imagePrompt: "",
+    confidence: null,
+  };
+}
+
+export const analyzePersona = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Add a photo first.");
+    const record = input as { images?: unknown; faceCount?: unknown; note?: unknown };
+    if (!Array.isArray(record.images) || !record.images.length) throw new Error("Add a photo first.");
+    const images = record.images.filter((item): item is string => typeof item === "string").slice(0, 4).map((item) => assertDataUrl(item, "A persona photo"));
+    const faceCount = typeof record.faceCount === "number" ? Math.max(0, Math.min(images.length, Math.round(record.faceCount))) : 0;
+    const note = typeof record.note === "string" ? record.note.trim().slice(0, 700) : "";
+    return { images, faceCount, note };
+  })
+  .handler(async ({ data }) => {
+    const result = await xai(
+      "/chat/completions",
+      {
+        model: "grok-4.5",
+        temperature: 0.1,
+        max_tokens: 900,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You read photographs of one adult for a private casting note. Reply with JSON only. Describe the real face and body. Do not beautify. If the photos are not of a person, set refused true.",
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `The first ${data.faceCount} image${data.faceCount === 1 ? " is a face photo" : "s are face photos"}. The rest are clothed body photos. ${data.note ? `Extra identity note: ${data.note}` : ""} Return JSON with keys refused, reason, face (shape, eyes, brows, nose, lips, skin, marks), hair (type, length, color, texture, style), body (type, build, proportions), stature (heightCm, weightKg, note), presentation, brief, imagePrompt, confidence (face, body, faceTips, bodyTips). imagePrompt is one paragraph of face and body measurements for a later photograph. It must not include clothes, pose, or place.`,
+              },
+              ...data.images.map((url) => ({ type: "image_url" as const, image_url: { url } })),
+            ],
+          },
+        ],
+      },
+      60_000,
+    );
+    if (!result.ok) return { ok: false as const, error: result.error };
+    try {
+      const record = extractJson(messageText(result.json)) as Record<string, unknown>;
+      const refused = record.refused === true;
+      const face = (record.face ?? {}) as Record<string, unknown>;
+      const hair = (record.hair ?? {}) as Record<string, unknown>;
+      const body = (record.body ?? {}) as Record<string, unknown>;
+      const stature = (record.stature ?? {}) as Record<string, unknown>;
+      const confidence = (record.confidence ?? {}) as Record<string, unknown>;
+      const analysis: Analysis = refused
+        ? emptyAnalysis(asText(record.reason, "Those photos couldn’t be read as one person."))
+        : {
+            refused: false,
+            reason: "",
+            face: {
+              shape: asText(face.shape, ""),
+              eyes: asText(face.eyes, ""),
+              brows: asText(face.brows, ""),
+              nose: asText(face.nose, ""),
+              lips: asText(face.lips, ""),
+              skin: asText(face.skin, ""),
+              marks: asText(face.marks, ""),
+            },
+            hair: {
+              type: asText(hair.type, ""),
+              length: asText(hair.length, ""),
+              color: asText(hair.color, ""),
+              texture: asText(hair.texture, ""),
+              style: asText(hair.style, ""),
+            },
+            body: {
+              type: asText(body.type, ""),
+              build: asText(body.build, ""),
+              proportions: asText(body.proportions, ""),
+            },
+            stature: {
+              heightCm: asMeasure(stature.heightCm, 120, 220),
+              weightKg: asMeasure(stature.weightKg, 35, 200),
+              note: asText(stature.note, "Visual guess only. Photos rarely show scale, so this can be far off. Not a measurement."),
+            },
+            presentation: asText(record.presentation, ""),
+            brief: asText(typeof record.brief === "string" ? record.brief : record.castingBrief, ""),
+            imagePrompt: asText(record.imagePrompt, "").slice(0, 900),
+            confidence: {
+              face: asScore(confidence.face) ?? 0,
+              body: asScore(confidence.body) ?? 0,
+              faceTips: Array.isArray(confidence.faceTips) ? confidence.faceTips.filter((item): item is string => typeof item === "string").slice(0, 4) : [],
+              bodyTips: Array.isArray(confidence.bodyTips) ? confidence.bodyTips.filter((item): item is string => typeof item === "string").slice(0, 4) : [],
+              photoKey: "",
+            },
+          };
+      return { ok: true as const, analysis };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t read that person.") };
+    }
+  });
+
+export const draftCaption = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Nothing to caption.");
+    const record = input as { name?: unknown; brief?: unknown; source?: unknown };
+    return {
+      name: typeof record.name === "string" ? record.name.trim().slice(0, 80) : "",
+      brief: typeof record.brief === "string" ? record.brief.trim().slice(0, 600) : "",
+      source: typeof record.source === "string" ? record.source.trim().slice(0, 1200) : "",
+    };
+  })
+  .handler(async ({ data }) => {
+    const result = await xai(
+      "/chat/completions",
+      {
+        model: "grok-4.5",
+        temperature: 0.4,
+        max_tokens: 220,
+        messages: [
+          {
+            role: "user",
+            content: `Write one short Instagram caption in the voice of a personal photograph. No hashtags. Person: ${data.name || "someone"}. Note: ${data.brief || "none"}. The reference caption, for mood only, not to copy: ${data.source || "none"}. Return JSON with key caption.`,
+          },
+        ],
+      },
+      30_000,
+    );
+    if (!result.ok) return { ok: false as const, error: result.error };
+    try {
+      const parsed = extractJson(messageText(result.json)) as { caption?: unknown };
+      const caption = asText(parsed.caption, "").slice(0, 400);
+      if (!caption) return { ok: false as const, error: "No caption came back." };
+      return { ok: true as const, caption };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t draft a caption.") };
+    }
+  });
+
+function validateTake(input: unknown) {
+  if (!input || typeof input !== "object") throw new Error("Nothing to shoot.");
+  const record = input as Record<string, unknown>;
+  const faceDataUrls = Array.isArray(record.faceDataUrls)
+    ? record.faceDataUrls.filter((item): item is string => typeof item === "string").slice(0, 4).map((item) => assertDataUrl(item, "A face photo"))
+    : [];
+  if (!faceDataUrls.length) throw new Error("Add a face photo.");
+  const bodyDataUrl = typeof record.bodyDataUrl === "string" && record.bodyDataUrl.trim() ? assertDataUrl(record.bodyDataUrl, "The body photo") : "";
+  const sceneDataUrl = typeof record.sceneDataUrl === "string" && record.sceneDataUrl.trim() ? assertDataUrl(record.sceneDataUrl, "The main reference") : "";
+  const anchorDataUrl = typeof record.anchorDataUrl === "string" && record.anchorDataUrl.trim() ? assertDataUrl(record.anchorDataUrl, "The earlier photograph") : "";
+  if (!anchorDataUrl && !bodyDataUrl) throw new Error("Add a clothed body photo.");
+  if (!anchorDataUrl && !sceneDataUrl) throw new Error("Choose a main reference.");
+  const aspect = typeof record.aspect === "string" && ASPECTS.has(record.aspect as AspectId) ? (record.aspect as AspectId) : "3:4";
+  const imagePrompt = typeof record.imagePrompt === "string" ? record.imagePrompt.trim().slice(0, 900) : "";
+  const note = typeof record.note === "string" ? record.note.trim().slice(0, 400) : "";
+  const overrides: { id: ScenePartId; note: string; dataUrl?: string }[] = [];
+  if (Array.isArray(record.overrides)) {
+    for (const item of record.overrides) {
+      if (!item || typeof item !== "object") continue;
+      const id = (item as { id?: unknown }).id;
+      if (typeof id !== "string" || !SCENE_PARTS.some((part) => part.id === id)) continue;
+      const text = typeof (item as { note?: unknown }).note === "string" ? (item as { note: string }).note.trim().slice(0, 280) : "";
+      const raw = (item as { dataUrl?: unknown }).dataUrl;
+      const dataUrl = typeof raw === "string" && raw.trim() ? assertDataUrl(raw, "An override picture") : undefined;
+      if (!text && !dataUrl) continue;
+      overrides.push({ id: id as ScenePartId, note: text, dataUrl });
+    }
+  }
+  const jobRaw = typeof record.jobId === "string" ? record.jobId.trim() : "";
+  const jobId = /^[0-9a-f-]{16,80}$/i.test(jobRaw) ? jobRaw : "";
+  const interaction = typeof record.interaction === "string" ? record.interaction.trim().slice(0, 80) : "";
+  const people = readPeople(record, faceDataUrls, bodyDataUrl, imagePrompt);
+  if (!people.length) throw new Error("Choose a person.");
+  for (const person of people) {
+    if (!person.faceDataUrls.length) throw new Error(`Add a face photo for ${person.name}.`);
+    if (!anchorDataUrl && !person.bodyDataUrl) throw new Error(`Add a clothed body photo for ${person.name}.`);
+  }
+  return {
+    faceDataUrls,
+    bodyDataUrl,
+    sceneDataUrl,
+    imagePrompt,
+    note,
+    aspect,
+    overrides,
+    jobId,
+    anchorDataUrl,
+    realistic: record.realistic === true,
+    amateur: record.amateur === true,
+    bio: record.bio === true,
+    photo: record.photo === true,
+    light: normalizeLight(record.light),
+    lightRatio: normalizeRatio(record.lightRatio),
+    interaction,
+    people,
+  };
+}
+
+function readPeople(
+  record: Record<string, unknown>,
+  fallbackFaces: string[],
+  fallbackBody: string,
+  fallbackPrompt: string,
+): { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string }[] {
+  if (!Array.isArray(record.people)) {
+    return [
+      {
+        name: "the persona",
+        imagePrompt: fallbackPrompt,
+        faceDataUrls: fallbackFaces.slice(0, 3),
+        bodyDataUrl: fallbackBody,
+      },
+    ];
+  }
+  const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string }[] = [];
+  for (const item of record.people.slice(0, 2)) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Record<string, unknown>;
+    const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 40) : "the persona";
+    const imagePrompt = typeof raw.imagePrompt === "string" ? raw.imagePrompt.trim().slice(0, 900) : "";
+    const faces = Array.isArray(raw.faceDataUrls)
+      ? raw.faceDataUrls
+          .filter((entry): entry is string => typeof entry === "string" && Boolean(entry.trim()))
+          .slice(0, 3)
+          .map((entry) => assertDataUrl(entry, "A face photo"))
+      : [];
+    const body = typeof raw.bodyDataUrl === "string" && raw.bodyDataUrl.trim() ? assertDataUrl(raw.bodyDataUrl, "The body photo") : "";
+    if (!faces.length && !body) continue;
+    people.push({ name, imagePrompt, faceDataUrls: faces, bodyDataUrl: body });
+  }
+  return people;
+}
+
+const ORDINARY_PHOTO =
+  "Make this look like a genuine photograph taken by an ordinary person, not a professional fashion shoot or an AI beauty portrait. Preserve the person’s identity and natural facial proportions. Skin is the priority: realistic living skin with natural micro pores, fine lines, peach fuzz, and mild imperfections such as slight uneven tone, faint marks, and subtle under-eye texture. Do not smooth, blur, or airbrush the skin. No plastic, porcelain, or beauty-filter surface. Avoid excessive facial symmetry, artificial beauty retouching, and perfect makeup. Include fine hair strands, flyaways, natural fabric folds, contact shadows, and believable body weight. The light on the person must match the surrounding environment, so the subject physically belongs in the scene. Use a natural, slightly imperfect camera angle, spontaneous body language, and realistic photographic depth of field. Do not make the person unattractive or distort them, and do not invent scars or blemishes they do not have. Authentic human photography, not artificial perfection. The face and body stay the persona. Costume, pose, and place stay the main reference, not a copy of the persona photos.";
+
+const REALISTIC_LOOK =
+  "Realistic look. Create a photorealistic photograph of a real human being, not an idealised AI beauty portrait. Preserve natural human facial asymmetry. Include natural skin pores, fine lines, and individual hair strands. Avoid plastic skin and beauty-advertisement polish. The face measurements and the persona photos still decide who the person is.";
+
+const AMATEUR_CAMERA =
+  "Amateur photography. Make it look like a normal 2024 iPhone photo taken by a friend at night, not a DSLR, not a studio, and not a cinematic grade. Natural skin texture, visible pores, slight shine on the forehead from flash, flyaway hairs, not retouched, not beautified, not airbrushed. Slight motion blur, slight grain and night-mode noise, slightly tilted imperfect framing, casual snapshot. A little overexposed on the face from the flash, background almost black. No professional makeup and no AI-perfect skin. This changes the camera and the light only. The face and body stay the persona. The costume and pose stay the main reference. This is not a face swap.";
+
+const BIO_REALISM =
+  "Biological realism. Preserve natural facial asymmetry and living skin. The face measurements and the persona photos still decide who the person is.";
+
+const PHOTO_REALISM =
+  "Photographic realism. The subject and the environment are one continuous photograph, not a person pasted onto a background. Match the direction, intensity, softness, and colour temperature of the light on the subject and the place. Include ambient light from nearby surfaces and subtle colour reflected onto skin, hair, and clothing. Match exposure and contrast. Highlights, shadows, contact shadows, and cast shadows follow the same light, with natural falloff. Do not add studio light if the place is naturally or ambiently lit. Depth of field comes from the lens, not a uniform blur. Focus is on the eyes. Sharpness falls off gradually across the face, hair, shoulders, and body by real distance from the focus plane. Background blur increases with distance. Blur the foreground where it is closer than the focus. Objects at the same distance share the same blur. Bokeh and edges around hair, ears, and clothing stay optical, with no cutout rim and no uniformly blurred background. Exposure, white balance, colour, dynamic range, shadow behaviour, lens character, depth of field, and atmosphere all belong to the same camera and the same moment. This is a genuine environmental photograph. Physical and optical consistency over beauty, extra sharpness, or drama. The face and body stay the persona. Clothing, pose, and scene stay the main reference, not the persona photos.";
+
+const LIGHT_LOOK: Record<Exclude<LightMode, "reference">, string> = {
+  studio:
+    "Light switch: predefined studio lighting. A soft key from about 45 degrees, a weaker fill, and a gentle rim so the person separates from the background. Controlled and even. No on-camera flash and no hard noon sun. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.",
+  ambient:
+    "Light switch: only ambient light. No studio heads, no flash, no added key, and no rim. The person is lit only by light already in the place, bounced from walls, sky, or nearby surfaces. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.",
+  "natural-soft":
+    "Light switch: natural directional light, soft. Daylight from one clear direction, diffused by cloud, open shade, or a large window. Soft shadows and gradual falloff. Not a studio setup and not flat ambient light. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.",
+  "natural-hard":
+    "Light switch: natural directional light, hard. Direct sun or a small undiffused source from one direction. Crisp shadow edges and brighter highlights. Not a studio setup and not flat ambient light. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.",
+};
+
+const RATIO_LOOK: Record<LightRatio, string> = {
+  "1:1": "Lighting ratio 1:1. The key and the fill are equal, so shadows stay open and the face reads almost flat.",
+  "2:1": "Lighting ratio 2:1. The fill is one stop under the key. Shadows are gentle.",
+  "4:1": "Lighting ratio 4:1. The fill is two stops under the key. This is classic portrait contrast.",
+  "8:1": "Lighting ratio 8:1. The fill is three stops under the key. The lit side is bright and the shadows are deep.",
+};
+
+type TakeInput = ReturnType<typeof validateTake>;
+
+type PictureRead = {
+  scene: Record<ScenePartId, string>;
+  focal: string;
+  aperture: string;
+  light: string;
+  face: { x: number; y: number; w: number; h: number };
+};
+
+const DEFAULT_FACE = { x: 0.18, y: 0.04, w: 0.64, h: 0.48 };
+
+function asFaceBox(value: unknown): { x: number; y: number; w: number; h: number } {
+  if (!value || typeof value !== "object") return DEFAULT_FACE;
+  const record = value as Record<string, unknown>;
+  const num = (key: string, fallback: number) => {
+    const raw = typeof record[key] === "number" ? record[key] : Number(record[key]);
+    return Number.isFinite(raw) ? raw : fallback;
+  };
+  const x = Math.min(0.85, Math.max(0, num("x", DEFAULT_FACE.x)));
+  const y = Math.min(0.85, Math.max(0, num("y", DEFAULT_FACE.y)));
+  const w = Math.min(1 - x, Math.max(0.18, num("w", DEFAULT_FACE.w)));
+  const h = Math.min(1 - y, Math.max(0.18, num("h", DEFAULT_FACE.h)));
+  return { x, y, w, h };
+}
+
+const GUARDRAIL = [
+  "Checklist. Run this before rendering. Do not render a photograph that fails any rule.",
+  "Rule 1. Never use the persona photos for pose, environment, or costume. Pose, environment, and costume come only from the main reference.",
+  "Rule 2. Never use the reference image face. The face comes only from the persona.",
+  "Rule 3. Never swap the face in the image. Do not paste a face onto the reference. Make a new photograph of the persona in the reference costume, pose, and place.",
+  "Rule 4. Never use the reference image body. Build, shoulders, arms, and proportions come only from the persona body photo.",
+].join(" ");
+
+function jpegCodec() {
+  return jpegJs as {
+    decode: (buf: Buffer, opts: { useTArray: boolean; formatAsRGBA: boolean }) => { width: number; height: number; data: Uint8Array };
+    encode: (img: { data: Uint8Array; width: number; height: number }, quality: number) => { data: Uint8Array };
+  };
+}
+
+function decodeJpeg(dataUrl: string) {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0 || !/jpeg|jpg/i.test(dataUrl.slice(0, comma))) return null;
+  try {
+    return jpegCodec().decode(Buffer.from(dataUrl.slice(comma + 1), "base64"), { useTArray: true, formatAsRGBA: true });
+  } catch {
+    return null;
+  }
+}
+
+function encodeJpeg(data: Uint8Array, width: number, height: number): string | null {
+  try {
+    const encoded = jpegCodec().encode({ data, width, height }, 72);
+    return `data:image/jpeg;base64,${Buffer.from(encoded.data).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+function coverReferenceFace(dataUrl: string, box: { x: number; y: number; w: number; h: number }): string | null {
+  const decoded = decodeJpeg(dataUrl);
+  if (!decoded) return null;
+  const { width, height, data } = decoded;
+  const x0 = Math.max(0, Math.floor((box.x - 0.08) * width));
+  const y0 = Math.max(0, Math.floor((box.y - 0.06) * height));
+  const x1 = Math.min(width, Math.ceil((box.x + box.w + 0.08) * width));
+  const y1 = Math.min(height, Math.ceil((box.y + box.h + 0.1) * height));
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const rx = Math.max(1, (x1 - x0) / 2);
+  const ry = Math.max(1, (y1 - y0) / 2);
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let count = 0;
+  const corners = [
+    [2, 2],
+    [width - 3, 2],
+    [2, height - 3],
+    [width - 3, height - 3],
+  ];
+  for (const [x, y] of corners) {
+    const i = (y * width + x) * 4;
+    r += data[i] ?? 0;
+    g += data[i + 1] ?? 0;
+    b += data[i + 2] ?? 0;
+    count += 1;
+  }
+  r = Math.round(r / count);
+  g = Math.round(g / count);
+  b = Math.round(b / count);
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      const nx = (x - cx) / rx;
+      const ny = (y - cy) / ry;
+      if (nx * nx + ny * ny > 1) continue;
+      const i = (y * width + x) * 4;
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
+    }
+  }
+  return encodeJpeg(data, width, height);
+}
+
+function cropPersonaHead(dataUrl: string): string {
+  const decoded = decodeJpeg(dataUrl);
+  if (!decoded) return dataUrl;
+  const { width, height, data } = decoded;
+  const x0 = Math.floor(width * 0.12);
+  const y0 = 0;
+  const x1 = Math.ceil(width * 0.88);
+  const y1 = Math.ceil(height * 0.62);
+  const cropW = Math.max(1, x1 - x0);
+  const cropH = Math.max(1, y1 - y0);
+  const next = new Uint8Array(cropW * cropH * 4);
+  for (let y = 0; y < cropH; y += 1) {
+    for (let x = 0; x < cropW; x += 1) {
+      const from = ((y0 + y) * width + (x0 + x)) * 4;
+      const to = (y * cropW + x) * 4;
+      next[to] = data[from] ?? 0;
+      next[to + 1] = data[from + 1] ?? 0;
+      next[to + 2] = data[from + 2] ?? 0;
+      next[to + 3] = 255;
+    }
+  }
+  return encodeJpeg(next, cropW, cropH) ?? dataUrl;
+}
+
+function fallbackRead(data: TakeInput): PictureRead {
+  const scene: Record<ScenePartId, string> = {
+    environment: "the place and the light of the main reference",
+    costume: "the clothing, jewelry, and drape of the main reference",
+    pose: "the pose of the main reference, including the arms and the head",
+    expression: "the expression of the main reference",
+    camera: "the camera angle of the main reference",
+    framing: "the framing of the main reference",
+  };
+  for (const item of data.overrides) {
+    if (item.note) scene[item.id] = item.note;
+  }
+  return {
+    scene,
+    focal: "the focal length of the main reference",
+    aperture: "the aperture and depth of field of the main reference",
+    light: "the same soft or hard light as the main reference",
+    face: DEFAULT_FACE,
+  };
+}
+
+async function readPictureVariables(data: TakeInput): Promise<PictureRead> {
+  const notes = data.overrides
+    .filter((item) => item.note)
+    .map((item) => `${SCENE_USES[item.id]}: ${item.note}`)
+    .join(" ");
+  const result = await xai(
+    "/chat/completions",
+    {
+      model: "grok-4.5",
+      temperature: 0.1,
+      max_tokens: 560,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You describe a photograph so it can be reshot with a different person. Reply with JSON only. Do not describe a face, hair, skin, age, ethnicity, or identity. Expression means only the action, such as a closed-mouth smile or a look to the side. The face key is only a rectangle.",
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `This image is the main reference. Describe it so a different person can be photographed the same way. Costume must name the garment, color, pattern, drape, and visible jewelry. Pose must name how the body stands or sits, where the arms and hands are, and which way the head turns. Do not describe who the person is. Also read the lens and the light. Focal is an estimated full-frame focal length in millimetres, such as 35mm, 50mm, or 85mm. Aperture is an estimated f-stop, such as f/1.8 or f/4. Light must say soft or hard, and where it comes from. Also return face as the rectangle of the facial skin only, from forehead to chin and cheek to cheek, normalized 0 to 1 with origin at the top left, keys x, y, w, h. Do not include hair or the body in that rectangle. ${notes ? `Written overrides: ${notes}` : ""} Return JSON with keys environment, costume, pose, expression, camera, framing, focal, aperture, light, face.`,
+            },
+            { type: "image_url", image_url: { url: data.sceneDataUrl } },
+          ],
+        },
+      ],
+    },
+    20_000,
+  );
+  if (!result.ok) throw new Error(result.error);
+  const parsed = extractJson(messageText(result.json)) as Record<string, unknown>;
+  const scene: Record<ScenePartId, string> = {
+    environment: asText(parsed.environment, "the setting of the main reference"),
+    costume: asText(parsed.costume, "the clothing of the main reference"),
+    pose: asText(parsed.pose, "the pose of the main reference"),
+    expression: asText(parsed.expression, "the expression of the main reference"),
+    camera: asText(parsed.camera, "the camera angle of the main reference"),
+    framing: asText(parsed.framing, "the framing of the main reference"),
+  };
+  for (const item of data.overrides) {
+    if (item.note) scene[item.id] = item.note;
+  }
+  return {
+    scene,
+    focal: asText(parsed.focal, "the focal length of the main reference"),
+    aperture: asText(parsed.aperture, "the aperture and depth of field of the main reference"),
+    light: asText(parsed.light, "the same soft or hard light as the main reference"),
+    face: asFaceBox(parsed.face),
+  };
+}
+
+async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
+  const continuing = Boolean(data.anchorDataUrl);
+  let read: PictureRead | null = null;
+  if (!continuing) {
+    try {
+      read = await readPictureVariables(data);
+    } catch {
+      read = fallbackRead(data);
+    }
+  }
+  const scene = read?.scene;
+  const several = data.people.length > 1;
+  const faceLimit = several ? 1 : 3;
+  const people = data.people.map((person) => ({
+    ...person,
+    faceDataUrls: person.faceDataUrls.slice(0, faceLimit).map((url) => cropPersonaHead(url)),
+  }));
+  const scenePlate = continuing ? "" : coverReferenceFace(data.sceneDataUrl, read?.face ?? DEFAULT_FACE) || data.sceneDataUrl;
+  const images: string[] = [];
+  const detail: string[] = [];
+  if (!continuing) {
+    images.push(scenePlate);
+    detail.push(
+      "Image 1 is the main reference for pose, environment, costume, light, and camera only. Do not use its face or its body. Its face is covered and must not be reconstructed, copied, or swapped.",
+    );
+  }
+  let slot = images.length + 1;
+  for (const person of people) {
+    person.faceDataUrls.forEach((url, index) => {
+      images.push(url);
+      detail.push(
+        person.faceDataUrls.length > 1
+          ? `Image ${slot} is angle ${index + 1} of ${person.name}'s face only. Ignore its clothes, pose, and place. When the head turns, use the closest angle so the face stays ${person.name}.`
+          : `Image ${slot} is the only face of ${person.name}. Ignore its clothes, pose, and place.`,
+      );
+      slot += 1;
+    });
+    if (!continuing && person.bodyDataUrl) {
+      images.push(person.bodyDataUrl);
+      detail.push(
+        `Image ${slot} is the only body of ${person.name}: build, shoulders, arms, and proportions. Ignore its clothes, pose, and place. Do not keep the reference body.`,
+      );
+      slot += 1;
+    }
+  }
+  if (continuing) {
+    images.push(data.anchorDataUrl);
+    detail.push(
+      `Image ${slot} is an earlier photograph from this photoshoot. Keep its outfit and place. ${data.light === "reference" ? "Keep its light." : "Replace its light with the light switch."} Change the pose and angle. Its face must stay the persona angles above.`,
+    );
+  }
+  const countLine = several
+    ? `Create a new photograph of exactly ${people.length} adults: ${people.map((person) => person.name).join(" and ")}. Never swap a face onto image 1. Rebuild both people.`
+    : "Create a new photograph of one adult. Never swap a face onto image 1. Rebuild the person.";
+  const interaction =
+    several && data.interaction
+      ? interactionLine(data.interaction)
+      : "";
+  const lines = [
+    GUARDRAIL,
+    ...(continuing
+      ? [
+          "Create one new photograph from later in the same photoshoot. Not a face swap. Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.",
+          ...detail,
+          people.map((person) => `${person.name}: ${person.imagePrompt}`).join(" "),
+          data.note ? `Which moment to take: ${data.note}` : "Choose a different candid moment.",
+        ]
+      : [
+          `${countLine} Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.`,
+          ...detail,
+          `Dress each persona in this costume: ${scene?.costume}. Use this pose unless an interaction below changes how they relate: ${scene?.pose}. Use this place: ${scene?.environment}. Expression: ${scene?.expression}. Camera: ${scene?.camera}. Framing: ${scene?.framing}. Lens: ${read?.focal}, at ${read?.aperture}. ${data.light === "reference" ? `Light: ${read?.light}.` : "Light: use the light switch, not the light in the reference."}`,
+          people.map((person) => `${person.name} measurements: ${person.imagePrompt}`).join(" "),
+          interaction,
+          data.note ? `Extra note. It must not break the checklist: ${data.note}` : "No extra note.",
+        ].filter(Boolean)),
+    GUARDRAIL,
+  ];
+  if (data.realistic) lines.push(REALISTIC_LOOK);
+  if (data.amateur) lines.push(AMATEUR_CAMERA);
+  if (data.bio) lines.push(BIO_REALISM);
+  if (data.photo) lines.push(PHOTO_REALISM);
+  if (data.light !== "reference") lines.push(LIGHT_LOOK[data.light]);
+  if (data.light === "studio") lines.push(RATIO_LOOK[data.lightRatio]);
+  lines.push(ORDINARY_PHOTO);
+  if (!continuing) {
+    lines.push(
+      "The ordinary-photo instruction must not turn the shoot into a face swap, and must not replace the costume, place, or pose of the main reference.",
+    );
+  }
+  lines.push(GUARDRAIL);
+  const payload = {
+    model: "grok-imagine-image-2.0",
+    prompt: lines.join(" "),
+    images: images.map((url) => ({ type: "image_url", url })),
+    aspect_ratio: data.aspect,
+    resolution: "1k",
+    quality: "low",
+    response_format: "url",
+    n: 1,
+  };
+  const first = await editPhotograph(payload);
+  return first;
+}
+
+function interactionLine(value: string): string {
+  const lines: Record<string, string> = {
+    reference: "Interaction: keep the spacing and the way the people in the reference relate. Both people are the personas, not the reference bodies or faces.",
+    hug: "Interaction: the personas hug each other. Costume, place, and light stay the reference. Faces and bodies stay the personas.",
+    apart: "Interaction: the personas stand apart and do not touch. Costume, place, and light stay the reference.",
+    handshake: "Interaction: the personas shake hands. Costume, place, and light stay the reference. Faces and bodies stay the personas.",
+    side: "Interaction: the personas stand side by side. Costume, place, and light stay the reference.",
+    look: "Interaction: the personas look at each other. Costume, place, and light stay the reference.",
+  };
+  return lines[value] ?? `Interaction between the personas: ${value}. Costume, place, and light stay the reference. Faces and bodies stay the personas.`;
+}
+
+async function editPhotograph(payload: {
+  model: string;
+  prompt: string;
+  images: { type: string; url: string }[];
+  aspect_ratio: string;
+  resolution: string;
+  quality: string;
+  response_format: string;
+  n: number;
+}): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
+  let result = await xai("/images/edits", payload, 150_000);
+  if (!result.ok && /dropped|fetch failed|timeout|timed out|abort|GEN-NET|GEN-429|GEN-5\d\d/i.test(result.error)) {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    result = await xai("/images/edits", payload, 150_000);
+  }
+  if (!result.ok && /response_format|unknown|invalid/i.test(result.error)) {
+    const { response_format: _ignored, ...rest } = payload;
+    result = await xai("/images/edits", rest, 150_000);
+  }
+  if (!result || !("ok" in result)) {
+    return { ok: false, error: coded("NET", "The image service timed out before the photograph was finished.") };
+  }
+  if (!result.ok) {
+    if (result.error.startsWith("GEN-")) {
+      const code = result.error.slice(4, result.error.indexOf(" ")) || "FAIL";
+      return { ok: false, error: coded(code, result.error) };
+    }
+    const policy = /moderat|policy|safety|not allowed|violate/i.test(result.error);
+    return {
+      ok: false,
+      error: coded(policy ? "POLICY" : "FAIL", policy ? "That frame was refused. Try another reference or a plainer note." : result.error),
+    };
+  }
+  try {
+    return { ok: true, dataUrl: await imageJsonToDataUrl(result.json) };
+  } catch (error) {
+    return { ok: false, error: coded("EMPTY", errorMessage(error, "The image service returned no photograph.")) };
+  }
+}
+
+type ShootJob =
+  | { status: "running"; at: number }
+  | { status: "ready"; dataUrl: string; at: number }
+  | { status: "error"; error: string; at: number }
+  | { status: "stopped"; at: number };
+
+const shootJobs: Map<string, ShootJob> = ((globalThis as { __takeJobs?: Map<string, ShootJob> }).__takeJobs ??= new Map());
+
+function pruneShootJobs() {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [id, job] of shootJobs) {
+    if (job.status !== "running" && job.at < cutoff) shootJobs.delete(id);
+  }
+}
+
+export const suggestInteractions = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Nothing to read.");
+    const url = (input as { sceneDataUrl?: unknown }).sceneDataUrl;
+    if (typeof url !== "string" || !url.trim()) throw new Error("Choose a reference.");
+    return { sceneDataUrl: assertDataUrl(url, "The main reference") };
+  })
+  .handler(async ({ data }) => {
+    const result = await xai(
+      "/chat/completions",
+      {
+        model: "grok-4.5",
+        temperature: 0.2,
+        max_tokens: 180,
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: "Look only at how the people are placed. Do not describe faces, bodies, age, or identity. Return JSON with key tags: up to 3 short interaction phrases, such as hug, stand apart, handshake, or one slightly behind. If only one person is visible, return an empty tags array.",
+              },
+              { type: "image_url", image_url: { url: data.sceneDataUrl } },
+            ],
+          },
+        ],
+      },
+      20_000,
+    );
+    if (!result.ok) return { ok: false as const, error: result.error };
+    try {
+      const parsed = extractJson(messageText(result.json)) as { tags?: unknown };
+      const tags = Array.isArray(parsed.tags)
+        ? parsed.tags
+            .filter((tag): tag is string => typeof tag === "string")
+            .map((tag) => tag.trim().slice(0, 40))
+            .filter(Boolean)
+            .slice(0, 3)
+        : [];
+      return { ok: true as const, tags };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t read interactions.") };
+    }
+  });
+
+export const beginTake = createServerFn({ method: "POST" })
+  .validator(validateTake)
+  .handler(({ data }) => {
+    pruneShootJobs();
+    const jobId = data.jobId || crypto.randomUUID();
+    const existing = shootJobs.get(jobId);
+    if (existing?.status === "stopped") return { ok: true as const, jobId, stopped: true as const };
+    if (existing?.status === "running" || existing?.status === "ready") return { ok: true as const, jobId };
+    shootJobs.set(jobId, { status: "running", at: Date.now() });
+    const input = data;
+    setTimeout(() => {
+      void renderTake(input)
+        .then((result) => {
+          if (shootJobs.get(jobId)?.status === "stopped") return;
+          shootJobs.set(
+            jobId,
+            result.ok
+              ? { status: "ready", dataUrl: result.dataUrl, at: Date.now() }
+              : { status: "error", error: result.error, at: Date.now() },
+          );
+        })
+        .catch((error: unknown) => {
+          if (shootJobs.get(jobId)?.status === "stopped") return;
+          shootJobs.set(jobId, { status: "error", error: coded("FAIL", errorMessage(error, "The shoot didn’t come back.")), at: Date.now() });
+        });
+    }, 0);
+    return { ok: true as const, jobId };
+  });
+
+export const stopTake = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object" || typeof (input as { jobId?: unknown }).jobId !== "string") {
+      throw new Error("Missing shoot.");
+    }
+    return { jobId: (input as { jobId: string }).jobId };
+  })
+  .handler(({ data }) => {
+    const current = shootJobs.get(data.jobId);
+    if (current?.status === "ready") return { ok: true as const };
+    shootJobs.set(data.jobId, { status: "stopped", at: Date.now() });
+    return { ok: true as const };
+  });
+
+export const readTake = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object" || typeof (input as { jobId?: unknown }).jobId !== "string") {
+      throw new Error("Missing shoot.");
+    }
+    return { jobId: (input as { jobId: string }).jobId };
+  })
+  .handler(({ data }) => {
+    const job = shootJobs.get(data.jobId);
+    if (!job) return { missing: true as const };
+    if (job.status === "running") return { status: "running" as const };
+    if (job.status === "stopped") return { status: "stopped" as const };
+    if (job.status === "ready") return { status: "ready" as const, dataUrl: job.dataUrl };
+    return { status: "error" as const, error: job.error };
+  });

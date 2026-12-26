@@ -1,0 +1,407 @@
+export const ASPECTS = [
+  { id: "1:1", label: "Square" },
+  { id: "3:4", label: "Portrait" },
+  { id: "9:16", label: "Story" },
+] as const;
+
+export type AspectId = (typeof ASPECTS)[number]["id"];
+
+export type FaceReading = {
+  shape: string;
+  eyes: string;
+  brows: string;
+  nose: string;
+  lips: string;
+  skin: string;
+  marks: string;
+};
+
+export type HairReading = {
+  type: string;
+  length: string;
+  color: string;
+  texture: string;
+  style: string;
+};
+
+export type BodyReading = {
+  type: string;
+  build: string;
+  proportions: string;
+};
+
+export type StatureReading = {
+  heightCm: number | null;
+  weightKg: number | null;
+  note: string;
+};
+
+export type Confidence = {
+  face: number;
+  body: number;
+  faceTips: string[];
+  bodyTips: string[];
+  photoKey: string;
+};
+
+export type Analysis = {
+  refused: boolean;
+  reason: string;
+  face: FaceReading;
+  hair: HairReading;
+  body: BodyReading;
+  stature: StatureReading;
+  presentation: string;
+  brief: string;
+  imagePrompt: string;
+  confidence: Confidence | null;
+};
+
+export const PHOTO_LIMIT = 6;
+
+export type GrokReference = {
+  id: string;
+  blobId: string;
+  label: string;
+};
+
+export type GrokSource = {
+  id: string;
+  url: string;
+  kind: "image" | "video";
+  seed: string;
+  visualIdentity: string;
+  voice: string;
+  model: string;
+  prompt: string;
+  posterBlobId: string | null;
+  references: GrokReference[];
+  addedAt: number;
+};
+
+export type PhotoKind = "face" | "body";
+
+export type PersonaPhoto = {
+  id: string;
+  blobId: string;
+  kind: PhotoKind;
+  sourceUrl?: string;
+};
+
+export type Persona = {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  photos: PersonaPhoto[];
+  coverPhotoId: string | null;
+  analysis: Analysis | null;
+  grokSources: GrokSource[];
+};
+
+export type ReferenceImage = {
+  id: string;
+  blobId: string;
+  source: "instagram" | "upload";
+  remoteUrl?: string;
+  selected: boolean;
+};
+
+export type FrameStatus = "taking" | "ready" | "error";
+
+export type Frame = {
+  id: string;
+  referenceId: string;
+  note: string;
+  aspect: AspectId;
+  blobId: string | null;
+  status: FrameStatus;
+  error?: string;
+  createdAt: number;
+  startedAt?: number;
+  version: number;
+  jobId?: string;
+  fromFrameId?: string;
+};
+
+export const SCENE_PARTS = [
+  { id: "environment", label: "Environment", uses: "environment and setting" },
+  { id: "costume", label: "Costume", uses: "clothing and costume" },
+  { id: "pose", label: "Pose", uses: "pose" },
+  { id: "expression", label: "Expression", uses: "facial expression" },
+  { id: "camera", label: "Camera angle", uses: "camera angle" },
+  { id: "framing", label: "Framing", uses: "framing and crop" },
+] as const;
+
+export type ScenePartId = (typeof SCENE_PARTS)[number]["id"];
+
+export type SceneOverride = {
+  id: ScenePartId;
+  enabled: boolean;
+  note: string;
+  blobId: string | null;
+  sourceUrl: string;
+};
+
+/** Face, body, and the scene already use three of the five edit images. */
+export const MAX_OVERRIDE_IMAGES = 2;
+
+export function emptyOverrides(): SceneOverride[] {
+  return SCENE_PARTS.map((part) => ({ id: part.id, enabled: false, note: "", blobId: null, sourceUrl: "" }));
+}
+
+const LEGACY_PART: Record<string, ScenePartId> = { place: "environment" };
+
+export function normalizeOverrides(value: unknown): SceneOverride[] {
+  const incoming = Array.isArray(value) ? value : [];
+  return SCENE_PARTS.map((part) => {
+    const found = incoming.find((item) => {
+      if (!item || typeof item !== "object") return false;
+      const id = (item as { id?: unknown }).id;
+      if (id === part.id) return true;
+      return typeof id === "string" && LEGACY_PART[id] === part.id;
+    }) as Partial<SceneOverride> | undefined;
+    return {
+      id: part.id,
+      enabled: Boolean(found?.enabled),
+      note: typeof found?.note === "string" ? found.note.slice(0, 400) : "",
+      blobId: typeof found?.blobId === "string" && found.blobId ? found.blobId : null,
+      sourceUrl: typeof found?.sourceUrl === "string" ? found.sourceUrl.slice(0, 500) : "",
+    };
+  });
+}
+
+export function liveOverrides(overrides: SceneOverride[]): SceneOverride[] {
+  return overrides.filter((item) => item.enabled && (item.note.trim() || item.blobId));
+}
+
+export function overrideImageCount(overrides: SceneOverride[]): number {
+  return liveOverrides(overrides).filter((item) => item.blobId).length;
+}
+
+export type Post = {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  instagramUrl: string;
+  sourceCaption: string;
+  personaId: string | null;
+  personaIds: string[];
+  interaction: string;
+  interactionTags: string[];
+  aspect: AspectId;
+  caption: string;
+  savedAt: number | null;
+  realistic: boolean;
+  amateur: boolean;
+  bio: boolean;
+  photo: boolean;
+  light: LightMode;
+  lightRatio: LightRatio;
+  overrides: SceneOverride[];
+  references: ReferenceImage[];
+  frames: Frame[];
+};
+
+export type LightMode = "reference" | "studio" | "ambient" | "natural-soft" | "natural-hard";
+export type LightRatio = "1:1" | "2:1" | "4:1" | "8:1";
+
+export const LIGHT_RATIOS: { id: LightRatio; label: string; note: string }[] = [
+  { id: "1:1", label: "1:1", note: "Flat" },
+  { id: "2:1", label: "2:1", note: "Gentle" },
+  { id: "4:1", label: "4:1", note: "Classic" },
+  { id: "8:1", label: "8:1", note: "Deep" },
+];
+
+export function normalizeRatio(value: unknown): LightRatio {
+  if (value === "1:1" || value === "2:1" || value === "4:1" || value === "8:1") return value;
+  return "4:1";
+}
+
+export const LIGHTS = [
+  { id: "studio", label: "Studio lighting" },
+  { id: "ambient", label: "Only ambient light" },
+  { id: "natural", label: "Natural directional light" },
+] as const;
+
+export function normalizeLight(value: unknown): LightMode {
+  if (value === "studio" || value === "ambient" || value === "natural-soft" || value === "natural-hard") return value;
+  return "reference";
+}
+
+export const MAX_PERSONAS = 2;
+
+export const INTERACTIONS = [
+  { id: "reference", label: "As in the reference" },
+  { id: "hug", label: "Hug" },
+  { id: "apart", label: "Stand apart" },
+  { id: "handshake", label: "Handshake" },
+  { id: "side", label: "Side by side" },
+  { id: "look", label: "Look at each other" },
+] as const;
+
+export function chosenPersonaIds(post: { personaId: string | null; personaIds?: string[] }): string[] {
+  const ids = (post.personaIds ?? []).filter((id) => typeof id === "string" && id);
+  if (ids.length) return ids.slice(0, MAX_PERSONAS);
+  return post.personaId ? [post.personaId] : [];
+}
+
+export function photoKind(photo: { kind?: string }): PhotoKind {
+  return photo.kind === "body" ? "body" : "face";
+}
+
+export function photosOf(persona: Persona, kind: PhotoKind): PersonaPhoto[] {
+  return persona.photos.filter((photo) => photoKind(photo) === kind);
+}
+
+export function coverBlobId(persona: Persona): string | null {
+  const faces = photosOf(persona, "face");
+  const photo =
+    faces.find((item) => item.id === persona.coverPhotoId) ?? faces[0] ?? persona.photos[0];
+  return photo?.blobId ?? null;
+}
+
+export function personaCanTake(persona: Persona | null | undefined): boolean {
+  return Boolean(
+    persona &&
+      photosOf(persona, "face").length > 0 &&
+      photosOf(persona, "body").length > 0 &&
+      persona.analysis &&
+      !persona.analysis.refused &&
+      persona.analysis.imagePrompt.trim(),
+  );
+}
+
+export function nextVersion(frames: { version?: number }[]): number {
+  return frames.reduce((max, frame) => Math.max(max, frame.version && frame.version > 0 ? frame.version : 0), 0) + 1;
+}
+
+export function versionName(version: number): string {
+  return `v${version}`;
+}
+
+export function slugName(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 32);
+  return slug || "person";
+}
+
+export type MatchReport = {
+  face: number;
+  body: number;
+  faceLabel: string;
+  bodyLabel: string;
+  faceTips: string[];
+  bodyTips: string[];
+  stale: boolean;
+};
+
+export function photoKey(persona: Persona): string {
+  return persona.photos
+    .map((photo) => photo.id)
+    .slice()
+    .sort()
+    .join(".");
+}
+
+export function stampConfidence(analysis: Analysis, persona: Persona): Analysis {
+  if (!analysis.confidence) return analysis;
+  return {
+    ...analysis,
+    confidence: { ...analysis.confidence, photoKey: photoKey(persona) },
+  };
+}
+
+function scoreBand(score: number): string {
+  if (score >= 85) return "Strong";
+  if (score >= 70) return "Good";
+  if (score >= 40) return "Fair";
+  return "Low";
+}
+
+function uniqueTips(tips: string[]): string[] {
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const tip of tips) {
+    const text = tip.trim();
+    const key = text.toLowerCase();
+    if (!text || seen.has(key)) continue;
+    seen.add(key);
+    kept.push(text);
+    if (kept.length === 3) break;
+  }
+  return kept;
+}
+
+function clampScore(score: number): number {
+  return Math.max(0, Math.min(100, Math.round(score)));
+}
+
+export function matchReport(persona: Persona): MatchReport {
+  const faces = photosOf(persona, "face");
+  const bodies = photosOf(persona, "body");
+  const mainMarked = faces.some((photo) => photo.id === persona.coverPhotoId);
+  let face = 0;
+  const faceTips: string[] = [];
+  if (!faces.length) {
+    faceTips.push("Add a clear front-facing face photo in daylight.");
+  } else if (faces.length === 1) {
+    face = 32;
+    faceTips.push("One angle only. A turned head will not stay this face. Add a three-quarter and the other side.");
+  } else if (faces.length === 2) {
+    face = 64;
+    faceTips.push("Two angles. Add one from the other side for a high likeness score.");
+  } else if (faces.length === 3) {
+    face = 86;
+    faceTips.push("Three angles. Likeness can hold when the head turns.");
+  } else {
+    face = 96;
+    faceTips.push("Four or more angles. High likeness across turns.");
+  }
+  if (faces.length && !mainMarked) faceTips.push("Mark the sharpest front face as Main.");
+
+  let body = 0;
+  const bodyTips: string[] = [];
+  if (!bodies.length) {
+    body = faces.length ? 12 : 0;
+    bodyTips.push("Add a clothed full-length photo, head to feet.");
+  } else {
+    body += 40;
+    if (bodies.length === 1) bodyTips.push("Add a second body photo from the side or three-quarter.");
+    else body += 22;
+    if (bodies.length < 3) bodyTips.push("Add one photo standing straight, in even light, fully clothed.");
+    else body += 13;
+  }
+
+  const saved = persona.analysis?.confidence ?? null;
+  const stale = Boolean(saved?.photoKey && saved.photoKey !== photoKey(persona));
+  const fresh = Boolean(saved && !stale);
+  if (fresh && saved && faces.length) {
+    face = face * 0.85 + saved.face * 0.15;
+    body = body * 0.4 + saved.body * 0.6;
+    faceTips.push(...saved.faceTips);
+    bodyTips.push(...saved.bodyTips);
+  } else if (!persona.analysis) {
+    faceTips.push("Read features once the photos are in.");
+  } else if (stale) {
+    faceTips.push("Read again. New photos are not in the score yet.");
+  } else {
+    faceTips.push("Read again to score how clear these photos are.");
+  }
+
+  const faceScore = clampScore(face);
+  const bodyScore = clampScore(body);
+  return {
+    face: faceScore,
+    body: bodyScore,
+    faceLabel: scoreBand(faceScore),
+    bodyLabel: scoreBand(bodyScore),
+    faceTips: uniqueTips(faceTips),
+    bodyTips: uniqueTips(bodyTips),
+    stale,
+  };
+}
