@@ -89,6 +89,55 @@ export async function coverSceneFace(blob: Blob): Promise<Blob> {
   }
 }
 
+export async function cropHead(blob: Blob): Promise<Blob> {
+  const jpeg = await fileToJpegBlob(blob, 640, 0.8);
+  const bitmap = await createImageBitmap(jpeg);
+  try {
+    const canvas = document.createElement("canvas");
+    const x0 = Math.floor(bitmap.width * 0.12);
+    const width = Math.max(1, Math.ceil(bitmap.width * 0.76));
+    const height = Math.max(1, Math.ceil(bitmap.height * 0.62));
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) return jpeg;
+    context.drawImage(bitmap, x0, 0, width, height, 0, 0, width, height);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) => (result ? resolve(result) : reject(new Error("Couldn’t prepare that photo."))), "image/jpeg", 0.82);
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
+export async function coverOverridePerson(blob: Blob): Promise<Blob> {
+  const jpeg = await fileToJpegBlob(blob, 640, 0.68);
+  const bitmap = await createImageBitmap(jpeg);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    if (!context) return jpeg;
+    context.drawImage(bitmap, 0, 0);
+    const sample = context.getImageData(2, Math.max(0, canvas.height - 3), 1, 1).data;
+    context.fillStyle = `rgb(${sample[0]}, ${sample[1]}, ${sample[2]})`;
+    context.beginPath();
+    context.ellipse(canvas.width * 0.5, canvas.height * 0.2, canvas.width * 0.46, canvas.height * 0.3, 0, 0, Math.PI * 2);
+    context.fill();
+    const covered = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (result) => (result ? resolve(result) : reject(new Error("Couldn’t prepare that photo."))),
+        "image/jpeg",
+        0.72,
+      );
+    });
+    return covered;
+  } finally {
+    bitmap.close();
+  }
+}
+
 export async function blobToApiDataUrl(blob: Blob): Promise<string> {
   const jpeg = await fileToJpegBlob(blob, 640, 0.68);
   const dataUrl = await blobToDataUrl(jpeg);

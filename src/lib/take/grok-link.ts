@@ -23,7 +23,7 @@ const IMAGE_HOSTS = new Set([
   "grok.com",
 ]);
 
-export function grokPostTarget(raw: string): { id: string; seed: string } | null {
+export function grokPostTarget(raw: string): { id: string; seed: string; page: string } | null {
   let url: URL;
   try {
     url = new URL(extractUrl(raw));
@@ -32,12 +32,13 @@ export function grokPostTarget(raw: string): { id: string; seed: string } | null
   }
   if (url.protocol !== "https:") return null;
   const host = url.hostname.replace(/^www\./, "").toLowerCase();
-  if (host !== "grok.com" && host !== "grok.x.ai") return null;
-  const match = url.pathname.match(/\/imagine\/post\/([0-9a-f-]{16,})/i);
-  if (!match?.[1]) return null;
+  const grokHost = host === "grok.com" || host === "grok.x.ai" || host.endsWith(".grok.com");
+  if (!grokHost && !IMAGE_HOSTS.has(host)) return null;
+  const match = url.href.match(/imagine\/post\/([0-9a-f-]{16,})/i);
   const fromQuery = url.searchParams.get("seed") ?? url.searchParams.get("s") ?? "";
   const seed = /^\d{1,20}$/.test(fromQuery) ? fromQuery : "";
-  return { id: match[1], seed };
+  if (!match?.[1] && !grokHost && !isGrokImageUrl(url.toString())) return null;
+  return { id: match?.[1] ?? "", seed, page: url.toString() };
 }
 
 export function isGrokImageUrl(raw: string): boolean {
@@ -164,4 +165,24 @@ export function parseGrokPost(raw: unknown, urlSeed = ""): ParsedGrok | null {
     posterUrl: isGrokImageUrl(posterUrl) ? posterUrl : "",
     references: references.slice(0, 8),
   };
+}
+
+export function scrapeGrokImages(html: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const push = (value: string) => {
+    const candidate = value.replace(/&/g, "&").replace(/\\u0026/g, "&").replace(/\\\//g, "/").trim();
+    if (!candidate.startsWith("https://") || seen.has(candidate) || !isGrokImageUrl(candidate)) return;
+    seen.add(candidate);
+    found.push(candidate);
+  };
+  for (const match of html.matchAll(/property=["']og:image["']\s+content=["']([^"']+)["']/gi)) {
+    if (match[1]) push(match[1]);
+  }
+  for (const match of html.matchAll(
+    /https:\/\/(?:images-public\.x\.ai|imgen\.x\.ai|assets\.grok\.com|assets\.grokusercontent\.com)[^"'\\\s<>]+/gi,
+  )) {
+    push(match[0]);
+  }
+  return found.slice(0, 8);
 }

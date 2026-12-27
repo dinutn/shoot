@@ -1,16 +1,16 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { BackLink, Panel } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
-import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
-import { getBlob } from "@/lib/take/db";
-import { analyzePersona, fetchInstagram, pullImage, pullPublicImage, readGrokImagine } from "@/lib/take/functions";
+import { FieldLabel, TextField } from "@/components/ui/field";
+import { deleteBlob, getBlob, putBlob } from "@/lib/take/db";
+import { analyzePersona, drawBodyFigure, fetchInstagram, pullImage, pullPublicImage, readGrokImagine, speakVoice } from "@/lib/take/functions";
 import { instagramTarget } from "@/lib/take/ig-parse";
 import { grokPostTarget } from "@/lib/take/grok-link";
-import { blobToApiDataUrl, dataUrlToBlob, fileToJpegBlob } from "@/lib/take/images";
+import { blobToDataUrl, dataUrlToBlob, fileToJpegBlob } from "@/lib/take/images";
 import { useStudio } from "@/lib/take/store";
-import { PHOTO_LIMIT, matchReport, photosOf, stampConfidence, type Analysis, type Persona, type PersonaPhoto, type PhotoKind } from "@/lib/take/types";
+import { BODY_VIEWS, DEFAULT_SUGGESTIONS, GENERATED_VOICES, PHOTO_LIMIT, VOICE_TONES, bodyViewLabel, matchReport, photosOf, pickBodyPhotos, stampConfidence, type Analysis, type BodyForm, type Persona, type PersonaDefault, type PersonaPhoto, type PersonaVoice, type PhotoKind, type VoiceTone } from "@/lib/take/types";
 
 export const Route = createFileRoute("/people/$personaId")({
   component: PersonaPage,
@@ -65,7 +65,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
     void patchPersona(personaId, { analysis: next });
   }
 
-  async function onFiles(kind: PhotoKind, list: FileList | null) {
+  async function onFiles(kind: PhotoKind, list: FileList | File[] | null) {
     if (!list?.length) return;
     setError("");
     setNotice("");
@@ -266,7 +266,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
     setNotice("");
     try {
       const faces = photosOf(persona, "face");
-      const bodies = photosOf(persona, "body");
+      const bodies = pickBodyPhotos(photosOf(persona, "body"), 6);
       const cover = faces.find((photo) => photo.id === persona.coverPhotoId) ?? faces[0];
       const facePick: PersonaPhoto[] = [];
       if (cover) facePick.push(cover);
@@ -274,15 +274,16 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         if (facePick.length >= (bodies.length ? 2 : 4)) break;
         if (!facePick.some((item) => item.id === photo.id)) facePick.push(photo);
       }
-      const bodyPick = bodies.slice(0, faces.length ? 2 : 4);
-      const ordered = [...facePick, ...bodyPick].slice(0, 4);
+      const ordered = [...facePick, ...bodies].slice(0, 8);
       const images: string[] = [];
+      const views: string[] = [];
       let loadedFaces = 0;
       for (const photo of ordered) {
         const blob = await getBlob(photo.blobId);
         if (!blob) continue;
-        images.push(await blobToApiDataUrl(blob));
-        if (facePick.some((item) => item.id === photo.id)) loadedFaces += 1;
+        images.push(await blobToDataUrl(await fileToJpegBlob(blob, 420, 0.52)));
+        views.push(photo.kind === "face" ? "face" : bodyViewLabel(photo.view).toLowerCase() || "body");
+        if (photo.kind === "face") loadedFaces += 1;
       }
       if (!images.length) throw new Error("Those photos couldn’t be read. Add them again.");
       const note = (persona.grokSources ?? [])
@@ -290,7 +291,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         .filter(Boolean)
         .join("\n")
         .slice(0, 700);
-      const result = await analyzePersona({ data: { images, faceCount: loadedFaces, note } });
+      const result = await analyzePersona({ data: { images, faceCount: loadedFaces, note, views } });
       if (!result.ok) {
         setError(result.error);
         return;
@@ -299,13 +300,50 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         analysis: stampConfidence(result.analysis, { ...persona, name: trimmed }),
         name: trimmed,
       });
+      let bodyFigureId = persona.bodyFigureId ?? null;
+      const bodyPhotos = photosOf(persona, "body").slice(0, 5);
+      if (bodyPhotos.length) {
+        try {
+          const figureImages: string[] = [];
+          const figureViews: string[] = [];
+          for (const photo of bodyPhotos) {
+            const blob = await getBlob(photo.blobId);
+            if (!blob) continue;
+            figureImages.push(await blobToDataUrl(await fileToJpegBlob(blob, 420, 0.52)));
+            figureViews.push(bodyViewLabel(photo.view).toLowerCase() || "body");
+          }
+          if (figureImages.length) {
+            const drawn = await drawBodyFigure({
+              data: {
+                images: figureImages,
+                views: figureViews,
+                sizes: result.analysis.body.form
+                  ? `Measured sizes in head widths: upper arm ${result.analysis.body.form.upperArm}, chest ${result.analysis.body.form.chest}, waist ${result.analysis.body.form.waist}, hip ${result.analysis.body.form.hip}, glute ${result.analysis.body.form.glute}, thighs ${result.analysis.body.form.thigh}.`
+                  : "",
+              },
+            });
+            if (!drawn.ok) {
+              setError(drawn.error);
+            } else {
+              const nextId = crypto.randomUUID();
+              await putBlob(nextId, dataUrlToBlob(drawn.dataUrl));
+              if (persona.bodyFigureId && persona.bodyFigureId !== nextId) await deleteBlob(persona.bodyFigureId);
+              bodyFigureId = nextId;
+              await patchPersona(personaId, { bodyFigureId });
+            }
+          }
+        } catch (err) {
+          setError(message(err) === "Load failed" ? "The body diagram didn’t load. The reading was saved." : message(err));
+        }
+      }
       setNotice(
         bodies.length
-          ? "Reading saved on this phone. Correct anything that looks wrong."
+          ? "Reading saved on this phone."
           : "Reading saved. No body photo, so height and weight are a weaker guess.",
       );
     } catch (err) {
-      setError(message(err));
+      const text = message(err);
+      setError(text === "Load failed" ? "The reading didn’t load. Try again." : text);
     } finally {
       setReading(false);
     }
@@ -336,7 +374,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         <PhotoLane
           kind="face"
           title="Face"
-          lede="A front, a three-quarter, and a side. A new angle is turned from these, not invented."
+          lede=""
           photos={photosOf(persona, "face")}
           coverId={persona.coverPhotoId}
           link={links.face}
@@ -348,15 +386,10 @@ function PersonaEditor({ personaId }: { personaId: string }) {
           onCover={(photoId) => void setCover(personaId, photoId)}
           onRemove={(photoId) => void removePhoto(personaId, photoId)}
         />
-        {photosOf(persona, "face").length < 3 ? (
-          <p className="text-sm leading-relaxed text-muted">
-            One face photo is not enough when the camera turns. Add the missing angles, then read the features again.
-          </p>
-        ) : null}
         <PhotoLane
           kind="body"
           title="Body"
-          lede="Full or three-quarter length, clothed. Used for build and the height and weight guess."
+          lede=""
           photos={photosOf(persona, "body")}
           coverId={null}
           link={links.body}
@@ -366,9 +399,26 @@ function PersonaEditor({ personaId }: { personaId: string }) {
           onFiles={(list) => void onFiles("body", list)}
           onSubmitLink={() => void onLink("body")}
           onCover={() => undefined}
+          onView={(photoId, view) =>
+            void patchPersona(personaId, {
+              photos: persona.photos.map((photo) => (photo.id === photoId ? { ...photo, view } : photo)),
+            })
+          }
           onRemove={(photoId) => void removePhoto(personaId, photoId)}
         />
       </div>
+
+      <DefaultsBox
+        persona={persona}
+        onChange={(defaults) => void patchPersona(personaId, { defaults })}
+        onError={setError}
+      />
+
+      <VoiceBox
+        persona={persona}
+        onChange={(voices) => void patchPersona(personaId, { voices })}
+        onError={setError}
+      />
 
       <MatchScores persona={persona} />
 
@@ -389,61 +439,13 @@ function PersonaEditor({ personaId }: { personaId: string }) {
 
       {analysis && !analysis.refused ? (
         <div className="grid gap-4">
-          <ReadingBlock title="How they read">
-            <TextArea
-              value={analysis.presentation}
-              onChange={(event) => updateAnalysis({ ...analysis, presentation: event.target.value })}
-            />
-          </ReadingBlock>
-          <ReadingBlock title="Face">
-            <FieldGrid
-              idPrefix="face"
-              fields={[
-                ["Shape", analysis.face.shape, "shape"],
-                ["Eyes", analysis.face.eyes, "eyes"],
-                ["Brows", analysis.face.brows, "brows"],
-                ["Nose", analysis.face.nose, "nose"],
-                ["Lips", analysis.face.lips, "lips"],
-                ["Skin", analysis.face.skin, "skin"],
-                ["Marks", analysis.face.marks, "marks"],
-              ]}
-              onChange={(key, value) =>
-                updateAnalysis({ ...analysis, face: { ...analysis.face, [key]: value } })
-              }
-            />
-          </ReadingBlock>
-          <ReadingBlock title="Hair">
-            <FieldGrid
-              idPrefix="hair"
-              fields={[
-                ["Type", analysis.hair.type, "type"],
-                ["Length", analysis.hair.length, "length"],
-                ["Color", analysis.hair.color, "color"],
-                ["Texture", analysis.hair.texture, "texture"],
-                ["Style", analysis.hair.style, "style"],
-              ]}
-              onChange={(key, value) =>
-                updateAnalysis({ ...analysis, hair: { ...analysis.hair, [key]: value } })
-              }
-            />
-          </ReadingBlock>
           <ReadingBlock title="Body">
-            <FieldGrid
-              idPrefix="body"
-              fields={[
-                ["Type", analysis.body.type, "type"],
-                ["Build", analysis.body.build, "build"],
-                ["Proportions", analysis.body.proportions, "proportions"],
-              ]}
-              onChange={(key, value) =>
-                updateAnalysis({ ...analysis, body: { ...analysis.body, [key]: value } })
-              }
-            />
+            {persona.bodyFigureId ? (
+              <BlobImage blobId={persona.bodyFigureId} alt="" className="w-full rounded-lg bg-paper-2" />
+            ) : null}
+            <BodySizes form={analysis.body.form} />
           </ReadingBlock>
           <ReadingBlock title="Stature">
-            <p className="mb-3 text-sm leading-relaxed text-muted">
-              A visual guess from the photos, often off by a lot. Not a measurement.
-            </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <FieldLabel htmlFor="height" hint="cm">
@@ -478,34 +480,6 @@ function PersonaEditor({ personaId }: { personaId: string }) {
                 />
               </div>
             </div>
-            <div className="mt-3">
-              <FieldLabel htmlFor="stature-note">Note</FieldLabel>
-              <TextArea
-                id="stature-note"
-                value={analysis.stature.note}
-                onChange={(event) =>
-                  updateAnalysis({
-                    ...analysis,
-                    stature: { ...analysis.stature, note: event.target.value },
-                  })
-                }
-              />
-            </div>
-          </ReadingBlock>
-          <ReadingBlock title="Brief">
-            <TextArea
-              value={analysis.brief}
-              onChange={(event) => updateAnalysis({ ...analysis, brief: event.target.value })}
-            />
-          </ReadingBlock>
-          <ReadingBlock title="Identity line">
-            <p className="mb-3 text-sm leading-relaxed text-muted">
-              This is what a post uses to keep their face. Correct anything the reading got wrong.
-            </p>
-            <TextArea
-              value={analysis.imagePrompt}
-              onChange={(event) => updateAnalysis({ ...analysis, imagePrompt: event.target.value })}
-            />
           </ReadingBlock>
         </div>
       ) : null}
@@ -548,6 +522,7 @@ function PhotoLane({
   onFiles,
   onSubmitLink,
   onCover,
+  onView,
   onRemove,
 }: {
   kind: PhotoKind;
@@ -559,23 +534,32 @@ function PhotoLane({
   linking: boolean;
   busy: boolean;
   onLinkChange: (value: string) => void;
-  onFiles: (list: FileList | null) => void;
+  onFiles: (list: FileList | File[] | null) => void;
   onSubmitLink: () => void;
   onCover: (photoId: string) => void;
+  onView?: (photoId: string, view: string) => void;
   onRemove: (photoId: string) => void;
 }) {
   const photosRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const linkId = `${kind}-link`;
   return (
-    <Panel>
+    <Panel
+      tabIndex={0}
+      onPaste={(event) => {
+        const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+        if (!files.length) return;
+        event.preventDefault();
+        onFiles(files);
+      }}
+    >
       <div className="mb-3 flex items-end justify-between gap-3">
         <h2 className="font-display text-2xl tracking-tight">{title}</h2>
         <p className="text-xs text-faint">
           {photos.length} / {PHOTO_LIMIT}
         </p>
       </div>
-      <p className="mb-4 text-sm leading-relaxed text-muted">{lede}</p>
+      <p className="mb-4 text-sm leading-relaxed text-muted">{lede} You can paste a photo here.</p>
       <div className="mb-3 flex flex-wrap gap-2">
         <Button variant="secondary" onClick={() => photosRef.current?.click()} disabled={busy}>
           Add photos
@@ -654,6 +638,27 @@ function PhotoLane({
                     Remove
                   </Button>
                 </div>
+                {kind === "body" && onView ? (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {BODY_VIEWS.map((view) => {
+                      const on = photo.view === view.id;
+                      return (
+                        <button
+                          key={view.id}
+                          type="button"
+                          aria-pressed={on}
+                          className={`rounded-full border px-2 py-1 text-xs ${on ? "border-ink bg-ink text-paper" : "border-line text-muted"}`}
+                          onClick={() => onView(photo.id, on ? "" : view.id)}
+                        >
+                          {view.label}
+                        </button>
+                      );
+                    })}
+                    {photo.view && !bodyViewLabel(photo.view) ? (
+                      <span className="px-1 py-1 text-xs text-muted">{photo.view}</span>
+                    ) : null}
+                  </div>
+                ) : null}
               </li>
             );
           })}
@@ -668,9 +673,6 @@ function MatchScores({ persona }: { persona: Persona }) {
   return (
     <Panel className="mb-8">
       <h2 className="font-display text-2xl tracking-tight">Match</h2>
-      <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted">
-        Angles is face likeness across turns. One face photo stays low. Three or more angles of the same face score high. Body is the clothed build.
-      </p>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <ScoreMeter label="Angles" score={report.face} band={report.faceLabel} />
         <ScoreMeter label="Body" score={report.body} band={report.bodyLabel} />
@@ -730,6 +732,28 @@ function numberOrNull(value: string): number | null {
   return Number.isFinite(number) ? Math.round(number) : null;
 }
 
+function BodySizes({ form }: { form: BodyForm | null }) {
+  if (!form) return null;
+  const rows = [
+    ["Upper arm", form.upperArm],
+    ["Chest", form.chest],
+    ["Waist", form.waist],
+    ["Hip", form.hip],
+    ["Glute", form.glute],
+    ["Thighs", form.thigh],
+  ] as const;
+  return (
+    <dl className="mt-3 grid grid-cols-2 gap-2">
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex items-baseline justify-between gap-3 text-sm">
+          <dt className="text-muted">{label}</dt>
+          <dd className="tabular-nums">{value.toFixed(2)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function ReadingBlock({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <Panel>
@@ -739,27 +763,379 @@ function ReadingBlock({ title, children }: { title: string; children: React.Reac
   );
 }
 
-function FieldGrid({
-  idPrefix,
-  fields,
+function DefaultsBox({
+  persona,
   onChange,
+  onError,
 }: {
-  idPrefix: string;
-  fields: [string, string, string][];
-  onChange: (key: string, value: string) => void;
+  persona: Persona;
+  onChange: (defaults: PersonaDefault[]) => void;
+  onError: (message: string) => void;
 }) {
+  const defaults = persona.defaults ?? [];
+  const [custom, setCustom] = useState("");
+  const [links, setLinks] = useState<Record<string, string>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const fileFor = useRef<string | null>(null);
+
+  function save(next: PersonaDefault[]) {
+    onChange(next.slice(0, 8));
+  }
+
+  function addName(name: string) {
+    const trimmed = name.trim().slice(0, 40);
+    if (!trimmed) return;
+    if (defaults.some((item) => item.name.toLowerCase() === trimmed.toLowerCase())) return;
+    if (defaults.length >= 8) {
+      onError("Eight defaults is the limit.");
+      return;
+    }
+    save([...defaults, { id: crypto.randomUUID(), name: trimmed, note: "", blobId: null, enabled: true }]);
+    setCustom("");
+  }
+
+  async function storeBlob(id: string, blob: Blob) {
+    const jpeg = await fileToJpegBlob(blob, 1200, 0.82);
+    const blobId = crypto.randomUUID();
+    await putBlob(blobId, jpeg);
+    const previous = defaults.find((item) => item.id === id)?.blobId;
+    if (previous) await deleteBlob(previous);
+    save(defaults.map((item) => (item.id === id ? { ...item, blobId } : item)));
+  }
+
+  async function fromUrl(url: string): Promise<Blob> {
+    const target = instagramTarget(url);
+    if (grokPostTarget(url)) {
+      const result = await readGrokImagine({ data: { url } });
+      if (!result.ok) throw new Error(result.error);
+      const dataUrl = result.posterDataUrl || result.references[0]?.dataUrl;
+      if (!dataUrl) throw new Error("That link had no image.");
+      return dataUrlToBlob(dataUrl);
+    }
+    if (target.ok && target.type === "post") {
+      const fetched = await fetchInstagram({ data: { url } });
+      if (!fetched.ok) throw new Error(fetched.error);
+      const imageUrl = fetched.images[0];
+      if (!imageUrl) throw new Error("That post had no image.");
+      const pulled = await pullImage({ data: { url: imageUrl } });
+      if (!pulled.ok) throw new Error(pulled.error);
+      return dataUrlToBlob(pulled.dataUrl);
+    }
+    const imageUrl = target.ok && target.type === "cdn" ? target.imageUrl : url;
+    const pulled =
+      target.ok && target.type === "cdn"
+        ? await pullImage({ data: { url: imageUrl } })
+        : await pullPublicImage({ data: { url: imageUrl } });
+    if (!pulled.ok) throw new Error(pulled.error);
+    return dataUrlToBlob(pulled.dataUrl);
+  }
+
   return (
-    <div className="grid gap-3">
-      {fields.map(([label, value, key]) => (
-        <div key={key}>
-          <FieldLabel htmlFor={`${idPrefix}-${key}`}>{label}</FieldLabel>
-          <TextField
-            id={`${idPrefix}-${key}`}
-            value={value}
-            onChange={(event) => onChange(key, event.target.value)}
-          />
-        </div>
-      ))}
-    </div>
+    <Panel className="mb-8">
+      <h2 className="font-display text-2xl tracking-tight">Defaults</h2>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {DEFAULT_SUGGESTIONS.map((name) => {
+          const on = defaults.some((item) => item.name.toLowerCase() === name.toLowerCase());
+          return (
+            <button
+              key={name}
+              type="button"
+              disabled={on}
+              className={`rounded-full border px-2 py-1 text-xs ${on ? "border-ink bg-ink text-paper" : "border-line text-muted"}`}
+              onClick={() => addName(name)}
+            >
+              {name}
+            </button>
+          );
+        })}
+      </div>
+      <form
+        className="mt-4 flex flex-col gap-2 sm:flex-row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          addName(custom);
+        }}
+      >
+        <TextField value={custom} placeholder="Name a default" onChange={(event) => setCustom(event.target.value)} />
+        <Button type="submit" variant="secondary">
+          Add
+        </Button>
+      </form>
+      <input
+        ref={fileRef}
+        className="sr-only"
+        type="file"
+        accept="image/*"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          const id = fileFor.current;
+          event.target.value = "";
+          if (!file || !id) return;
+          setBusyId(id);
+          void storeBlob(id, file)
+            .catch((err) => onError(message(err)))
+            .finally(() => setBusyId(null));
+        }}
+      />
+      {defaults.length ? (
+        <ul className="mt-4 grid gap-4">
+          {defaults.map((item) => (
+            <li key={item.id} className="rounded-lg border border-line p-3">
+              <div className="flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  aria-pressed={item.enabled}
+                  className={`rounded-full border px-2 py-1 text-xs ${item.enabled ? "border-ink bg-ink text-paper" : "border-line text-muted"}`}
+                  onClick={() => save(defaults.map((entry) => (entry.id === item.id ? { ...entry, enabled: !entry.enabled } : entry)))}
+                >
+                  {item.enabled ? "On" : "Off"}
+                </button>
+                <Button
+                  variant="ghost"
+                  className="px-2"
+                  onClick={() => {
+                    if (item.blobId) void deleteBlob(item.blobId);
+                    save(defaults.filter((entry) => entry.id !== item.id));
+                  }}
+                >
+                  Remove
+                </Button>
+              </div>
+              <p className="mt-3 text-sm font-medium">{item.name}</p>
+              <TextField
+                className="mt-2"
+                value={item.note}
+                placeholder="Short note, if the picture isn’t enough"
+                onChange={(event) =>
+                  save(defaults.map((entry) => (entry.id === item.id ? { ...entry, note: event.target.value.slice(0, 160) } : entry)))
+                }
+              />
+              {item.blobId ? <BlobImage blobId={item.blobId} alt="" className="mt-3 aspect-[3/4] w-24 rounded-md" /> : null}
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <Button
+                  variant="secondary"
+                  disabled={busyId === item.id}
+                  onClick={() => {
+                    fileFor.current = item.id;
+                    fileRef.current?.click();
+                  }}
+                >
+                  {busyId === item.id ? "Adding" : "Picture"}
+                </Button>
+                <TextField
+                  value={links[item.id] ?? ""}
+                  inputMode="url"
+                  placeholder="Image link"
+                  onChange={(event) => setLinks((current) => ({ ...current, [item.id]: event.target.value }))}
+                />
+                <Button
+                  variant="secondary"
+                  disabled={busyId === item.id || !(links[item.id] ?? "").trim()}
+                  onClick={() => {
+                    const url = (links[item.id] ?? "").trim();
+                    if (!url) return;
+                    setBusyId(item.id);
+                    void fromUrl(url)
+                      .then((blob) => storeBlob(item.id, blob))
+                      .then(() => setLinks((current) => ({ ...current, [item.id]: "" })))
+                      .catch((err) => onError(message(err)))
+                      .finally(() => setBusyId(null));
+                  }}
+                >
+                  Use link
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </Panel>
   );
+}
+
+function VoiceBox({
+  persona,
+  onChange,
+  onError,
+}: {
+  persona: Persona;
+  onChange: (voices: PersonaVoice[]) => void;
+  onError: (message: string) => void;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const voices = persona.voices ?? [];
+  const [tone, setTone] = useState<VoiceTone>("joy");
+  const [picked, setPicked] = useState<(typeof GENERATED_VOICES)[number]["id"]>("eve");
+  const [making, setMaking] = useState(false);
+
+  function save(next: PersonaVoice[]) {
+    const flagged = next.some((voice) => voice.isDefault) ? next : next.map((voice, index) => ({ ...voice, isDefault: index === 0 }));
+    onChange(flagged.slice(0, 6));
+  }
+
+  async function addSample(list: FileList | null) {
+    const file = list?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("audio/")) {
+      onError("Choose an audio file.");
+      return;
+    }
+    if (file.size > 1_500_000) {
+      onError("Use a voice sample under a few seconds.");
+      return;
+    }
+    if (voices.length >= 6) {
+      onError("Six voices is the limit.");
+      return;
+    }
+    const blobId = crypto.randomUUID();
+    await putBlob(blobId, file);
+    save([
+      ...voices,
+      {
+        id: crypto.randomUUID(),
+        name: file.name.replace(/\.[^.]+$/, "").slice(0, 40) || "Sample",
+        tone,
+        blobId,
+        kind: "sample",
+        isDefault: voices.length === 0,
+      },
+    ]);
+  }
+
+  async function generate() {
+    if (voices.length >= 6) {
+      onError("Six voices is the limit.");
+      return;
+    }
+    setMaking(true);
+    onError("");
+    try {
+      const result = await speakVoice({ data: { voice: picked, tone } });
+      if (!result.ok) {
+        onError(result.error);
+        return;
+      }
+      const blobId = crypto.randomUUID();
+      await putBlob(blobId, dataUrlToBlob(result.dataUrl));
+      const label = GENERATED_VOICES.find((voice) => voice.id === picked)?.label ?? picked;
+      save([
+        ...voices,
+        {
+          id: crypto.randomUUID(),
+          name: label,
+          tone,
+          blobId,
+          kind: "generated",
+          isDefault: voices.length === 0,
+        },
+      ]);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "That voice didn’t come back.");
+    } finally {
+      setMaking(false);
+    }
+  }
+
+  return (
+    <Panel className="mb-8">
+      <h2 className="font-display text-2xl tracking-tight">Voice</h2>
+      <p className="mt-1 text-sm leading-relaxed text-muted">
+        Add a sample or generate one. The default voice is used when this person acts.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {VOICE_TONES.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            aria-pressed={tone === item.id}
+            className={`min-h-11 rounded-full border px-3 text-sm ${tone === item.id ? "border-ink bg-ink text-paper" : "border-line"}`}
+            onClick={() => setTone(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {GENERATED_VOICES.map((voice) => (
+          <button
+            key={voice.id}
+            type="button"
+            aria-pressed={picked === voice.id}
+            className={`min-h-11 rounded-full border px-3 text-sm ${picked === voice.id ? "border-ink bg-ink text-paper" : "border-line"}`}
+            onClick={() => setPicked(voice.id)}
+          >
+            {voice.label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button variant="secondary" disabled={making} onClick={() => void generate()}>
+          {making ? "Generating" : "Generate voice"}
+        </Button>
+        <Button variant="secondary" onClick={() => fileRef.current?.click()}>
+          Add sample
+        </Button>
+        <input
+          ref={fileRef}
+          className="sr-only"
+          type="file"
+          accept="audio/*"
+          onChange={(event) => {
+            void addSample(event.target.files);
+            event.target.value = "";
+          }}
+        />
+      </div>
+      {voices.length === 0 ? <p className="mt-4 text-sm text-muted">No voice yet.</p> : null}
+      <ul className="mt-4 grid gap-2">
+        {voices.map((voice) => (
+          <li key={voice.id} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2">
+            <VoicePlay blobId={voice.blobId} />
+            <span className="min-w-0 flex-1 text-sm">
+              {voice.name}
+              <span className="text-muted"> · {voice.tone}</span>
+            </span>
+            <Button
+              variant={voice.isDefault ? "primary" : "secondary"}
+              className="px-2"
+              onClick={() => save(voices.map((item) => ({ ...item, isDefault: item.id === voice.id })))}
+            >
+              {voice.isDefault ? "Default" : "Use"}
+            </Button>
+            <Button
+              variant="ghost"
+              className="px-2"
+              onClick={() => {
+                void deleteBlob(voice.blobId);
+                save(voices.filter((item) => item.id !== voice.id));
+              }}
+            >
+              Remove
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
+function VoicePlay({ blobId }: { blobId: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let cancel = false;
+    let current = "";
+    void getBlob(blobId).then((blob) => {
+      if (cancel || !blob) return;
+      current = URL.createObjectURL(blob);
+      setUrl(current);
+    });
+    return () => {
+      cancel = true;
+      if (current) URL.revokeObjectURL(current);
+    };
+  }, [blobId]);
+  if (!url) return <span className="text-xs text-muted">…</span>;
+  return <audio src={url} controls preload="none" className="h-9 max-w-full" />;
 }

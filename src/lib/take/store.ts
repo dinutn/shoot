@@ -3,8 +3,8 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import * as db from "@/lib/take/db";
 import { fileToJpegBlob } from "@/lib/take/images";
-import type { Frame, GrokSource, Persona, PhotoKind, Post, ReferenceImage, ScenePartId } from "@/lib/take/types";
-import { MAX_OVERRIDE_IMAGES, PHOTO_LIMIT, emptyOverrides, normalizeLight, normalizeOverrides, normalizeRatio, overrideImageCount, photoKind } from "@/lib/take/types";
+import type { Frame, GrokSource, Persona, PersonaCostume, PhotoKind, Post, ReferenceImage, ScenePartId } from "@/lib/take/types";
+import { BODY_VIEWS, MAX_OVERRIDE_IMAGES, PHOTO_LIMIT, emptyCostume, emptyOverrides, normalizeCostumes, normalizeDefaults, normalizeLight, normalizeOverrides, normalizeRatio, normalizeVoices, photoKind, readBodyForm, shotPictureCount } from "@/lib/take/types";
 
 type Studio = {
   ready: boolean;
@@ -63,6 +63,12 @@ type Studio = {
     patch: { enabled?: boolean; note?: string },
   ) => Promise<void>;
   setOverrideImage: (postId: string, id: ScenePartId, blob: Blob | null, sourceUrl?: string) => Promise<void>;
+  setCostume: (
+    postId: string,
+    personaId: string,
+    patch: { enabled?: boolean; note?: string },
+  ) => Promise<void>;
+  setCostumeImage: (postId: string, personaId: string, blob: Blob | null, sourceUrl?: string) => Promise<void>;
 };
 
 let queue: Promise<void> = Promise.resolve();
@@ -130,7 +136,10 @@ export const useStudio = create<Studio>((set, get) => ({
         photos: [],
         coverPhotoId: null,
         analysis: null,
+        bodyFigureId: null,
         grokSources: [],
+        voices: [],
+        defaults: [],
       };
       await db.putPersona(persona);
       set({ personas: sortByRecent([persona, ...get().personas]) });
@@ -161,6 +170,8 @@ export const useStudio = create<Studio>((set, get) => ({
       if (!current) return;
       await db.deletePersonaRecord(id);
       await Promise.all(current.photos.map((photo) => forgetBlob(photo.blobId)));
+      await forgetBlob(current.bodyFigureId);
+      await Promise.all((current.defaults ?? []).map((item) => forgetBlob(item.blobId)));
       await Promise.all(
         (current.grokSources ?? []).flatMap((source) => [
           forgetBlob(source.posterBlobId),
@@ -356,6 +367,7 @@ export const useStudio = create<Studio>((set, get) => ({
         light: "reference",
         lightRatio: "4:1",
         overrides: emptyOverrides(),
+        costumes: [],
         references: [],
         frames: [],
       };
@@ -383,6 +395,7 @@ export const useStudio = create<Studio>((set, get) => ({
         ...current.references.map((reference) => reference.blobId),
         ...current.frames.map((frame) => frame.blobId),
         ...normalizeOverrides(current.overrides).map((item) => item.blobId),
+        ...normalizeCostumes(current.costumes).map((item) => item.blobId),
       ];
       await Promise.all(blobs.map((blobId) => forgetBlob(blobId)));
       set({ posts: get().posts.filter((post) => post.id !== id) });
@@ -503,7 +516,7 @@ export const useStudio = create<Studio>((set, get) => ({
     enqueue(async () => {
       const current = get().posts.find((post) => post.id === postId);
       if (!current) return;
-      const before = overrideImageCount(normalizeOverrides(current.overrides));
+      const before = shotPictureCount(normalizeOverrides(current.overrides), normalizeCostumes(current.costumes));
       const overrides = normalizeOverrides(current.overrides).map((item) => {
         if (item.id !== id) return item;
         return {
@@ -512,7 +525,7 @@ export const useStudio = create<Studio>((set, get) => ({
           note: patch.note !== undefined ? patch.note.slice(0, 400) : item.note,
         };
       });
-      const after = overrideImageCount(overrides);
+      const after = shotPictureCount(overrides, normalizeCostumes(current.costumes));
       if (after > MAX_OVERRIDE_IMAGES && after > before) {
         throw new Error("Only two override pictures can go with the face, the body, and the main reference.");
       }
@@ -528,8 +541,11 @@ export const useStudio = create<Studio>((set, get) => ({
       const overrides = normalizeOverrides(current.overrides);
       const previous = overrides.find((item) => item.id === id);
       if (!previous) return;
-      if (blob && previous.enabled) {
-        const others = overrideImageCount(overrides.filter((item) => item.id !== id));
+      if (blob) {
+        const others = shotPictureCount(
+          overrides.filter((item) => item.id !== id),
+          normalizeCostumes(current.costumes),
+        );
         if (others >= MAX_OVERRIDE_IMAGES) {
           throw new Error("Only two override pictures can go with the face, the body, and the main reference. Remove one first.");
         }
@@ -542,8 +558,70 @@ export const useStudio = create<Studio>((set, get) => ({
       const next: Post = {
         ...current,
         overrides: overrides.map((item) =>
-          item.id === id ? { ...item, blobId, sourceUrl: blob ? (sourceUrl ?? "").slice(0, 500) : "" } : item,
+          item.id === id ? { ...item, enabled: blob ? true : item.enabled, blobId, sourceUrl: blob ? (sourceUrl ?? "").slice(0, 500) : "" } : item,
         ),
+        updatedAt: Date.now(),
+      };
+      await db.putPost(next);
+      if (previous.blobId && previous.blobId !== blobId) await forgetBlob(previous.blobId);
+      set({ posts: sortByRecent(get().posts.map((post) => (post.id === postId ? next : post))) });
+    }),
+
+  setCostume: (postId, personaId, patch) =>
+    enqueue(async () => {
+      const current = get().posts.find((post) => post.id === postId);
+      if (!current) return;
+      const costumes = normalizeCostumes(current.costumes);
+      const existing = costumes.find((item) => item.personaId === personaId) ?? emptyCostume(personaId);
+      const nextCostume: PersonaCostume = {
+        ...existing,
+        enabled: patch.enabled ?? existing.enabled,
+        note: patch.note !== undefined ? patch.note.slice(0, 400) : existing.note,
+      };
+      const nextList = costumes.some((item) => item.personaId === personaId)
+        ? costumes.map((item) => (item.personaId === personaId ? nextCostume : item))
+        : [...costumes, nextCostume];
+      const before = shotPictureCount(normalizeOverrides(current.overrides), costumes);
+      const after = shotPictureCount(normalizeOverrides(current.overrides), nextList);
+      if (after > MAX_OVERRIDE_IMAGES && after > before) {
+        throw new Error("Only two override pictures can go with the face, the body, and the main reference.");
+      }
+      const next: Post = { ...current, costumes: nextList, updatedAt: Date.now() };
+      await db.putPost(next);
+      set({ posts: sortByRecent(get().posts.map((post) => (post.id === postId ? next : post))) });
+    }),
+
+  setCostumeImage: (postId, personaId, blob, sourceUrl) =>
+    enqueue(async () => {
+      const current = get().posts.find((post) => post.id === postId);
+      if (!current) return;
+      const costumes = normalizeCostumes(current.costumes);
+      const previous = costumes.find((item) => item.personaId === personaId) ?? emptyCostume(personaId);
+      if (blob) {
+        const others = shotPictureCount(
+          normalizeOverrides(current.overrides),
+          costumes.filter((item) => item.personaId !== personaId),
+        );
+        if (others >= MAX_OVERRIDE_IMAGES) {
+          throw new Error("Only two override pictures can go with the face, the body, and the main reference. Remove one first.");
+        }
+      }
+      let blobId: string | null = null;
+      if (blob) {
+        blobId = crypto.randomUUID();
+        await db.putBlob(blobId, blob);
+      }
+      const saved: PersonaCostume = {
+        ...previous,
+        blobId,
+        enabled: blob ? true : previous.enabled,
+        sourceUrl: blob ? (sourceUrl ?? "").slice(0, 500) : "",
+      };
+      const next: Post = {
+        ...current,
+        costumes: costumes.some((item) => item.personaId === personaId)
+          ? costumes.map((item) => (item.personaId === personaId ? saved : item))
+          : [...costumes, saved],
         updatedAt: Date.now(),
       };
       await db.putPost(next);
@@ -565,10 +643,13 @@ export function useDesk() {
 }
 
 function normalizePersona(persona: Persona): Persona {
-  const photos = (persona.photos ?? []).map((photo) => ({
-    ...photo,
-    kind: photoKind(photo),
-  }));
+  const photos = (persona.photos ?? []).map((photo) => {
+    const stored = photo.view || (photo as { pose?: string }).pose || "";
+    const view = BODY_VIEWS.some((item) => item.id === stored) ? stored : "";
+    const next = { ...photo, kind: photoKind(photo), view: view || undefined };
+    delete (next as { pose?: string }).pose;
+    return next;
+  });
   const faces = photos.filter((photo) => photo.kind === "face");
   const coverPhotoId = faces.some((photo) => photo.id === persona.coverPhotoId)
     ? persona.coverPhotoId
@@ -577,7 +658,10 @@ function normalizePersona(persona: Persona): Persona {
     ...persona,
     photos,
     coverPhotoId,
+    bodyFigureId: typeof persona.bodyFigureId === "string" ? persona.bodyFigureId : null,
     grokSources: persona.grokSources ?? [],
+    voices: normalizeVoices(persona.voices),
+    defaults: normalizeDefaults(persona.defaults),
     analysis: normalizeAnalysis(persona.analysis),
   };
 }
@@ -591,7 +675,11 @@ function normalizeAnalysis(analysis: Persona["analysis"]): Persona["analysis"] {
       : typeof raw?.castingBrief === "string"
         ? raw.castingBrief
         : "";
-  return { ...analysis, brief };
+  return {
+    ...analysis,
+    brief,
+    body: analysis.body ? { ...analysis.body, form: readBodyForm(analysis.body.form) } : analysis.body,
+  };
 }
 
 function normalizePost(post: Post): Post {
@@ -615,6 +703,7 @@ function normalizePost(post: Post): Post {
     light: normalizeLight(post.light),
     lightRatio: normalizeRatio(post.lightRatio),
     overrides: normalizeOverrides(post.overrides),
+    costumes: normalizeCostumes(post.costumes),
     references: post.references ?? [],
     frames: numberFrames(post.frames ?? []),
   };

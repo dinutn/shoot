@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import jpegJs from "jpeg-js";
-import { parseGrokPost, grokPostTarget, isGrokImageUrl } from "@/lib/take/grok-link";
+import { parseGrokPost, grokPostTarget, isGrokImageUrl, scrapeGrokImages } from "@/lib/take/grok-link";
 import {
   captionFromDescription,
   extractCarouselImages,
@@ -12,7 +12,7 @@ import {
   metaContent,
   pickBestImages,
 } from "@/lib/take/ig-parse";
-import { SCENE_PARTS, normalizeLight, normalizeRatio, type Analysis, type AspectId, type LightMode, type LightRatio, type ScenePartId } from "@/lib/take/types";
+import { SCENE_PARTS, bodyViewLabel, normalizeLight, normalizeRatio, readBodyForm, viewScore, type Analysis, type AspectId, type BodyForm, type LightMode, type LightRatio, type ScenePartId } from "@/lib/take/types";
 
 const UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
@@ -118,6 +118,10 @@ function asScore(value: unknown): number | null {
   const number = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
   if (!Number.isFinite(number)) return null;
   return Math.max(0, Math.min(100, Math.round(number)));
+}
+
+function readForm(value: unknown): BodyForm | null {
+  return readBodyForm(value);
 }
 
 function asMeasure(value: unknown, min: number, max: number): number | null {
@@ -328,8 +332,22 @@ export const readGrokImagine = createServerFn({ method: "POST" })
     try {
       const target = grokPostTarget(data.url);
       if (!target) return { ok: false as const, error: "Paste a Grok Imagine image or video link." };
-      const page = await fetchHtml(`https://grok.com/imagine/post/${target.id}`);
-      const jsonStart = page.html.indexOf("{");
+      if (!target.id && isGrokImageUrl(target.page)) {
+        const dataUrl = await downloadImage(target.page, isGrokImageUrl).catch(() => "");
+        if (!dataUrl) return { ok: false as const, error: "Couldn’t download that Grok image." };
+        return {
+          ok: true as const,
+          kind: "image" as const,
+          seed: target.seed,
+          visualIdentity: "",
+          voice: "",
+          model: "",
+          prompt: "",
+          posterDataUrl: dataUrl,
+          references: [],
+        };
+      }
+      const page = await fetchHtml(target.id ? `https://grok.com/imagine/post/${target.id}` : target.page);
       let parsed = null;
       const match = page.html.match(/<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/i);
       if (match?.[1]) {
@@ -339,32 +357,49 @@ export const readGrokImagine = createServerFn({ method: "POST" })
           parsed = null;
         }
       }
-      if (!parsed && jsonStart >= 0) {
-        try {
-          parsed = parseGrokPost(JSON.parse(page.html.slice(jsonStart)), target.seed);
-        } catch {
-          parsed = null;
+      if (!parsed) {
+        const jsonStart = page.html.indexOf("{");
+        if (jsonStart >= 0) {
+          try {
+            parsed = parseGrokPost(JSON.parse(page.html.slice(jsonStart)), target.seed);
+          } catch {
+            parsed = null;
+          }
         }
       }
-      if (!parsed) return { ok: false as const, error: "Couldn’t read that Grok Imagine link." };
+      const scraped = scrapeGrokImages(page.html);
       let posterDataUrl = "";
-      if (parsed.posterUrl && isGrokImageUrl(parsed.posterUrl)) {
-        posterDataUrl = await downloadImage(parsed.posterUrl, isGrokImageUrl).catch(() => "");
+      const posterCandidates = [parsed?.posterUrl ?? "", ...scraped];
+      if (target.id) posterCandidates.push(`https://grok.com/imagine/post/${target.id}/image`);
+      for (const candidate of posterCandidates) {
+        if (!candidate || !isGrokImageUrl(candidate)) continue;
+        posterDataUrl = await downloadImage(candidate, isGrokImageUrl).catch(() => "");
+        if (posterDataUrl) break;
       }
       const references: { label: string; dataUrl: string }[] = [];
-      for (const reference of parsed.references) {
-        if (!isGrokImageUrl(reference.url)) continue;
-        const dataUrl = await downloadImage(reference.url, isGrokImageUrl).catch(() => "");
-        if (dataUrl) references.push({ label: reference.label, dataUrl });
+      const extra = [
+        ...(parsed?.references.map((item) => item.url) ?? []),
+        ...scraped.filter((url) => url !== parsed?.posterUrl),
+      ];
+      for (const url of extra) {
+        if (references.length >= 5 || !isGrokImageUrl(url)) continue;
+        const dataUrl = await downloadImage(url, isGrokImageUrl).catch(() => "");
+        if (dataUrl && dataUrl !== posterDataUrl) references.push({ label: "Reference", dataUrl });
+      }
+      if (!posterDataUrl && !references.length) {
+        return {
+          ok: false as const,
+          error: "Couldn’t read an image from that Grok link. Open it, copy the picture, and paste it on the person.",
+        };
       }
       return {
         ok: true as const,
-        kind: parsed.kind,
-        seed: parsed.seed,
-        visualIdentity: parsed.visualIdentity,
-        voice: parsed.voice,
-        model: parsed.model,
-        prompt: parsed.prompt,
+        kind: parsed?.kind ?? "image",
+        seed: parsed?.seed || target.seed,
+        visualIdentity: parsed?.visualIdentity ?? "",
+        voice: parsed?.voice ?? "",
+        model: parsed?.model ?? "",
+        prompt: parsed?.prompt ?? "",
         posterDataUrl,
         references,
       };
@@ -379,7 +414,7 @@ function emptyAnalysis(reason: string): Analysis {
     reason,
     face: { shape: "", eyes: "", brows: "", nose: "", lips: "", skin: "", marks: "" },
     hair: { type: "", length: "", color: "", texture: "", style: "" },
-    body: { type: "", build: "", proportions: "" },
+    body: { type: "", build: "", proportions: "", form: null },
     stature: { heightCm: null, weightKg: null, note: "" },
     presentation: "",
     brief: "",
@@ -388,15 +423,52 @@ function emptyAnalysis(reason: string): Analysis {
   };
 }
 
+export const drawBodyFigure = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Add a body photo first.");
+    const record = input as { images?: unknown; views?: unknown; sizes?: unknown };
+    if (!Array.isArray(record.images) || !record.images.length) throw new Error("Add a body photo first.");
+    const images = record.images
+      .filter((item): item is string => typeof item === "string")
+      .slice(0, 5)
+      .map((item) => assertDataUrl(item, "A body photo"));
+    const views = Array.isArray(record.views)
+      ? record.views.filter((item): item is string => typeof item === "string").slice(0, images.length)
+      : [];
+    const sizes = typeof record.sizes === "string" ? record.sizes.trim().slice(0, 500) : "";
+    return { images, views, sizes };
+  })
+  .handler(async ({ data }) => {
+    const named = data.images
+      .map((_, index) => {
+        const view = data.views[index] || "body";
+        return `Image ${index + 1} is the ${view} view of the same clothed body.`;
+      })
+      .join(" ");
+    return editPhotograph({
+      model: "grok-imagine-image-2.0",
+      prompt: `${named} ${data.sizes} Draw one diagram on a plain off-white background. Two solid ink silhouettes of that exact body, standing straight: front view on the left, side view on the right. Match the photographs exactly for upper-arm width, chest size, waist size, hip size, glute size, and thigh size. Do not slim, lengthen, or idealize. No face, no hair, no clothes, no fingers, no skin, no interior lines, no text, and no scene. A flat filled silhouette only.`,
+      images: data.images.map((url) => ({ type: "image_url", url })),
+      aspect_ratio: "1:1",
+      resolution: "1k",
+      quality: "low",
+      response_format: "url",
+      n: 1,
+    });
+  });
+
 export const analyzePersona = createServerFn({ method: "POST" })
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Add a photo first.");
-    const record = input as { images?: unknown; faceCount?: unknown; note?: unknown };
+    const record = input as { images?: unknown; faceCount?: unknown; note?: unknown; views?: unknown };
     if (!Array.isArray(record.images) || !record.images.length) throw new Error("Add a photo first.");
-    const images = record.images.filter((item): item is string => typeof item === "string").slice(0, 4).map((item) => assertDataUrl(item, "A persona photo"));
+    const images = record.images.filter((item): item is string => typeof item === "string").slice(0, 8).map((item) => assertDataUrl(item, "A persona photo"));
     const faceCount = typeof record.faceCount === "number" ? Math.max(0, Math.min(images.length, Math.round(record.faceCount))) : 0;
     const note = typeof record.note === "string" ? record.note.trim().slice(0, 700) : "";
-    return { images, faceCount, note };
+    const views = Array.isArray(record.views)
+      ? record.views.filter((item): item is string => typeof item === "string").slice(0, images.length)
+      : [];
+    return { images, faceCount, note, views };
   })
   .handler(async ({ data }) => {
     const result = await xai(
@@ -404,7 +476,7 @@ export const analyzePersona = createServerFn({ method: "POST" })
       {
         model: "grok-4.5",
         temperature: 0.1,
-        max_tokens: 900,
+        max_tokens: 1600,
         messages: [
           {
             role: "system",
@@ -416,7 +488,7 @@ export const analyzePersona = createServerFn({ method: "POST" })
             content: [
               {
                 type: "text",
-                text: `The first ${data.faceCount} image${data.faceCount === 1 ? " is a face photo" : "s are face photos"}. The rest are clothed body photos. ${data.note ? `Extra identity note: ${data.note}` : ""} Return JSON with keys refused, reason, face (shape, eyes, brows, nose, lips, skin, marks), hair (type, length, color, texture, style), body (type, build, proportions), stature (heightCm, weightKg, note), presentation, brief, imagePrompt, confidence (face, body, faceTips, bodyTips). imagePrompt is one paragraph of face and body measurements for a later photograph. It must not include clothes, pose, or place.`,
+                text: `${data.views.length ? data.views.map((view, index) => `Image ${index + 1} is ${view === "face" ? "a face photo" : `the ${view} view of the clothed body`}.`).join(" ") : `The first ${data.faceCount} image${data.faceCount === 1 ? " is a face photo" : "s are face photos"}. The rest are clothed body photos.`} ${data.note ? `Extra identity note: ${data.note}` : ""} Measure the body that is actually in the photographs. Do not use a standard fashion figure and do not beautify. Every size is divided by the head width. Front view sets chest, waist, hip, and thigh width. Upper view sets upper-arm width and chest. Lower view sets hip and thigh width. Side or back view sets glute depth. Measure inside loose clothes, not the garment's flare. Set sideMeasured true only if a side or back view was provided. Return JSON with keys refused, reason, face (shape, eyes, brows, nose, lips, skin, marks), hair (type, length, color, texture, style), body (type, build, proportions), stature (heightCm, weightKg, note), presentation, brief, imagePrompt, confidence (face, body, faceTips, bodyTips), form (upperArm, chest, waist, hip, glute, thigh, sideMeasured). imagePrompt must include these six sizes and must not include clothes, pose, or place.`,
               },
               ...data.images.map((url) => ({ type: "image_url" as const, image_url: { url } })),
             ],
@@ -459,6 +531,7 @@ export const analyzePersona = createServerFn({ method: "POST" })
               type: asText(body.type, ""),
               build: asText(body.build, ""),
               proportions: asText(body.proportions, ""),
+              form: readForm(record.form),
             },
             stature: {
               heightCm: asMeasure(stature.heightCm, 120, 220),
@@ -577,12 +650,27 @@ function validateTake(input: unknown) {
   };
 }
 
+function readDefaults(value: unknown): { name: string; note: string; dataUrl: string }[] {
+  if (!Array.isArray(value)) return [];
+  const items: { name: string; note: string; dataUrl: string }[] = [];
+  for (const item of value.slice(0, 8)) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as { name?: unknown; note?: unknown; dataUrl?: unknown };
+    const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 40) : "";
+    if (!name) continue;
+    const note = typeof raw.note === "string" ? raw.note.trim().slice(0, 160) : "";
+    const dataUrl = typeof raw.dataUrl === "string" && raw.dataUrl.trim() ? assertDataUrl(raw.dataUrl, name) : "";
+    items.push({ name, note, dataUrl });
+  }
+  return items;
+}
+
 function readPeople(
   record: Record<string, unknown>,
   fallbackFaces: string[],
   fallbackBody: string,
   fallbackPrompt: string,
-): { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string }[] {
+): { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] {
   if (!Array.isArray(record.people)) {
     return [
       {
@@ -590,10 +678,14 @@ function readPeople(
         imagePrompt: fallbackPrompt,
         faceDataUrls: fallbackFaces.slice(0, 3),
         bodyDataUrl: fallbackBody,
+        bodyRefs: fallbackBody ? [{ dataUrl: fallbackBody, view: "" }] : [],
+        costumeNote: "",
+        costumeDataUrl: "",
+        defaults: [],
       },
     ];
   }
-  const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string }[] = [];
+  const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] = [];
   for (const item of record.people.slice(0, 2)) {
     if (!item || typeof item !== "object") continue;
     const raw = item as Record<string, unknown>;
@@ -605,9 +697,24 @@ function readPeople(
           .slice(0, 3)
           .map((entry) => assertDataUrl(entry, "A face photo"))
       : [];
-    const body = typeof raw.bodyDataUrl === "string" && raw.bodyDataUrl.trim() ? assertDataUrl(raw.bodyDataUrl, "The body photo") : "";
+    const bodyRefs = Array.isArray(raw.bodyRefs)
+      ? raw.bodyRefs.flatMap((entry) => {
+          if (!entry || typeof entry !== "object") return [];
+          const url = (entry as { dataUrl?: unknown }).dataUrl;
+          if (typeof url !== "string" || !url.trim()) return [];
+          const view = typeof (entry as { view?: unknown }).view === "string" ? (entry as { view: string }).view.slice(0, 20) : "";
+          return [{ dataUrl: assertDataUrl(url, "The body photo"), view }];
+        }).slice(0, 5)
+      : [];
+    const single = typeof raw.bodyDataUrl === "string" && raw.bodyDataUrl.trim() ? assertDataUrl(raw.bodyDataUrl, "The body photo") : "";
+    const refs = bodyRefs.length ? bodyRefs : single ? [{ dataUrl: single, view: "" }] : [];
+    const body = refs[0]?.dataUrl ?? "";
+    const costumeNote = typeof raw.costumeNote === "string" ? raw.costumeNote.trim().slice(0, 280) : "";
+    const costumeRaw = raw.costumeDataUrl;
+    const costumeDataUrl = typeof costumeRaw === "string" && costumeRaw.trim() ? assertDataUrl(costumeRaw, "A costume picture") : "";
+    const defaults = readDefaults(raw.defaults);
     if (!faces.length && !body) continue;
-    people.push({ name, imagePrompt, faceDataUrls: faces, bodyDataUrl: body });
+    people.push({ name, imagePrompt, faceDataUrls: faces, bodyDataUrl: body, bodyRefs: refs, costumeNote, costumeDataUrl, defaults });
   }
   return people;
 }
@@ -677,6 +784,7 @@ const GUARDRAIL = [
   "Rule 2. Never use the reference image face. The face comes only from the persona.",
   "Rule 3. Never swap the face in the image. Do not paste a face onto the reference. Make a new photograph of the persona in the reference costume, pose, and place.",
   "Rule 4. Never use the reference image body. Build, shoulders, arms, and proportions come only from the persona body photo.",
+  "Rule 5. Never use a face or a body from an override picture. A costume picture is clothing only. An environment picture is the place only. Do not reconstruct the person who was in that picture.",
 ].join(" ");
 
 function jpegCodec() {
@@ -818,7 +926,7 @@ async function readPictureVariables(data: TakeInput): Promise<PictureRead> {
           content: [
             {
               type: "text",
-              text: `This image is the main reference. Describe it so a different person can be photographed the same way. Costume must name the garment, color, pattern, drape, and visible jewelry. Pose must name how the body stands or sits, where the arms and hands are, and which way the head turns. Do not describe who the person is. Also read the lens and the light. Focal is an estimated full-frame focal length in millimetres, such as 35mm, 50mm, or 85mm. Aperture is an estimated f-stop, such as f/1.8 or f/4. Light must say soft or hard, and where it comes from. Also return face as the rectangle of the facial skin only, from forehead to chin and cheek to cheek, normalized 0 to 1 with origin at the top left, keys x, y, w, h. Do not include hair or the body in that rectangle. ${notes ? `Written overrides: ${notes}` : ""} Return JSON with keys environment, costume, pose, expression, camera, framing, focal, aperture, light, face.`,
+              text: `This image is the main reference. Describe it so a different person can be photographed the same way. Costume must name the garment, color, pattern, drape, and visible jewelry. Pose must name how the body stands or sits, where the arms and hands are, and which way the head turns. Expression must be taken from this face, not invented: mouth open or closed, whether teeth show, gaze direction, and what the brows are doing. Do not describe who the person is. Also read the lens and the light. Focal is an estimated full-frame focal length in millimetres, such as 35mm, 50mm, or 85mm. Aperture is an estimated f-stop, such as f/1.8 or f/4. Light must say soft or hard, and where it comes from. Also return face as the rectangle of the facial skin only, from forehead to chin and cheek to cheek, normalized 0 to 1 with origin at the top left, keys x, y, w, h. Do not include hair or the body in that rectangle. ${notes ? `Written overrides: ${notes}` : ""} Return JSON with keys environment, costume, pose, expression, camera, framing, focal, aperture, light, face.`,
             },
             { type: "image_url", image_url: { url: data.sceneDataUrl } },
           ],
@@ -851,14 +959,7 @@ async function readPictureVariables(data: TakeInput): Promise<PictureRead> {
 
 async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
   const continuing = Boolean(data.anchorDataUrl);
-  let read: PictureRead | null = null;
-  if (!continuing) {
-    try {
-      read = await readPictureVariables(data);
-    } catch {
-      read = fallbackRead(data);
-    }
-  }
+  const read = continuing ? null : fallbackRead(data);
   const scene = read?.scene;
   const several = data.people.length > 1;
   const faceLimit = several ? 1 : 3;
@@ -869,35 +970,122 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
   const scenePlate = continuing ? "" : coverReferenceFace(data.sceneDataUrl, read?.face ?? DEFAULT_FACE) || data.sceneDataUrl;
   const images: string[] = [];
   const detail: string[] = [];
+  const viewText = [scene?.camera, scene?.framing, data.note].filter(Boolean).join(" ");
+  function add(url: string, text: string) {
+    if (!url || images.length >= 5) return false;
+    images.push(url);
+    detail.push(text.replaceAll("{slot}", String(images.length)));
+    return true;
+  }
+  function rankedBodies(person: (typeof people)[number]) {
+    return [...person.bodyRefs]
+      .map((body, index) => ({ body, index, score: viewScore(body.view, viewText) }))
+      .sort((a, b) => b.score - a.score || a.index - b.index)
+      .map((entry) => entry.body);
+  }
+  function bodyLine(name: string, view: string) {
+    const label = bodyViewLabel(view) || "unmarked";
+    return `Image {slot} is the ${label} view of ${name}'s body. Match this photograph for upper-arm width, chest, waist, hip, glute, and thighs. Do not slim or enlarge those sizes. Do not copy the clothes or the pose. Do not use a body from the main reference or a costume picture.`;
+  }
+  const costumeOn = people.some((person) => person.costumeNote || person.costumeDataUrl);
+  const replaced = new Set(data.overrides.map((item) => item.id));
+  const checklist = [
+    "Checklist. Run this before rendering. Do not render a photograph that fails any rule.",
+    costumeOn
+      ? "Rule 1. Clothing comes only from each person's costume note or costume picture. Do not use the clothes in the main reference or in the persona photos."
+      : "Rule 1. Clothing comes only from the main reference. Do not use the clothes in the persona photos.",
+    replaced.has("environment")
+      ? "The place comes only from the environment override. Do not use the place in the main reference."
+      : "The place comes from the main reference.",
+    replaced.has("pose") ? "The pose comes only from the pose override." : "The pose comes from the main reference.",
+    replaced.has("expression")
+      ? "The expression comes only from the expression override."
+      : "The expression comes from the main reference image: the mouth, whether the teeth show, the gaze, and the brows. Do not copy the expression in a persona face photograph.",
+    replaced.has("camera") || replaced.has("framing")
+      ? "Camera angle and framing follow their overrides. Otherwise they follow the main reference."
+      : "Camera angle and framing come from the main reference.",
+    "Rule 2. Never use the reference image face. The face comes only from the persona.",
+    "Rule 3. Never swap a face onto a picture. Rebuild the photograph.",
+    "Rule 4. Never use the reference image body. Build and proportions come only from the persona body photo.",
+    "Rule 5. Never use a face or a body from an override picture or a costume picture.",
+  ].join(" ");
   if (!continuing) {
-    images.push(scenePlate);
-    detail.push(
-      "Image 1 is the main reference for pose, environment, costume, light, and camera only. Do not use its face or its body. Its face is covered and must not be reconstructed, copied, or swapped.",
+    const skip = [
+      costumeOn ? "clothing" : "",
+      replaced.has("environment") ? "place" : "",
+      replaced.has("pose") ? "pose" : "",
+      replaced.has("expression") ? "expression" : "",
+    ].filter(Boolean);
+    add(
+      scenePlate,
+      `Image {slot} is the main reference. Use it only for what was not overridden. Do not use its face or its body.${skip.length ? ` Do not use its ${skip.join(", ")}.` : ""} Its face is covered and must not be reconstructed.`,
     );
   }
-  let slot = images.length + 1;
   for (const person of people) {
-    person.faceDataUrls.forEach((url, index) => {
-      images.push(url);
-      detail.push(
-        person.faceDataUrls.length > 1
-          ? `Image ${slot} is angle ${index + 1} of ${person.name}'s face only. Ignore its clothes, pose, and place. When the head turns, use the closest angle so the face stays ${person.name}.`
-          : `Image ${slot} is the only face of ${person.name}. Ignore its clothes, pose, and place.`,
+    const face = person.faceDataUrls[0];
+    if (!face) continue;
+    add(
+      face,
+      person.faceDataUrls.length > 1
+        ? `Image {slot} is the main face of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`
+        : `Image {slot} is the only face of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`,
+    );
+  }
+  for (const person of people) {
+    if (costumeOn && several) break;
+    const body = rankedBodies(person)[0];
+    if (body) add(body.dataUrl, bodyLine(person.name, body.view));
+  }
+  if (!continuing) {
+    for (const person of people) {
+      if (!person.costumeDataUrl) continue;
+      add(
+        person.costumeDataUrl,
+        `Image {slot} is only the costume for ${person.name}. Dress ${person.name} in this clothing, jewelry, and drape. Ignore the clothes in the main reference. Do not use any face or body in this picture.`,
       );
-      slot += 1;
-    });
-    if (!continuing && person.bodyDataUrl) {
-      images.push(person.bodyDataUrl);
-      detail.push(
-        `Image ${slot} is the only body of ${person.name}: build, shoulders, arms, and proportions. Ignore its clothes, pose, and place. Do not keep the reference body.`,
-      );
-      slot += 1;
+    }
+    for (const item of data.overrides) {
+      if (!item.dataUrl) continue;
+      const use =
+        item.id === "environment"
+          ? "the place only. Use this setting instead of the main reference. Do not copy a person from it."
+          : item.id === "pose"
+            ? "the pose only. Match the stance and the arms. Do not copy the face, body, or clothes."
+            : item.id === "expression"
+              ? "the expression only. Match the action, not the identity."
+              : item.id === "camera"
+                ? "the camera angle only."
+                : "the framing only.";
+      add(item.dataUrl, `Image {slot} is ${use}`);
+    }
+    if (costumeOn && several) {
+      for (const person of people) {
+        const body = rankedBodies(person)[0];
+        if (body) add(body.dataUrl, bodyLine(person.name, body.view));
+      }
     }
   }
+  for (const person of people) {
+    for (const item of person.defaults) {
+      if (!item.dataUrl) continue;
+      add(
+        item.dataUrl,
+        `Image {slot} is only ${person.name}'s ${item.name}. Use that item exactly. Do not copy a face or a body from it.`,
+      );
+    }
+  }
+  for (const person of people) {
+    for (const body of rankedBodies(person).slice(1)) add(body.dataUrl, bodyLine(person.name, body.view));
+  }
+  for (const person of people) {
+    person.faceDataUrls.slice(1).forEach((url, index) => {
+      add(url, `Image {slot} is angle ${index + 2} of ${person.name}'s face only. Identity only. Ignore its clothes, pose, place, and expression.`);
+    });
+  }
   if (continuing) {
-    images.push(data.anchorDataUrl);
-    detail.push(
-      `Image ${slot} is an earlier photograph from this photoshoot. Keep its outfit and place. ${data.light === "reference" ? "Keep its light." : "Replace its light with the light switch."} Change the pose and angle. Its face must stay the persona angles above.`,
+    add(
+      data.anchorDataUrl,
+      `Image {slot} is an earlier photograph from this photoshoot. Keep its outfit and place. ${data.light === "reference" ? "Keep its light." : "Replace its light with the light switch."} Change the pose and angle. Its face must stay the persona.`,
     );
   }
   const countLine = several
@@ -908,7 +1096,7 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       ? interactionLine(data.interaction)
       : "";
   const lines = [
-    GUARDRAIL,
+    checklist,
     ...(continuing
       ? [
           "Create one new photograph from later in the same photoshoot. Not a face swap. Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.",
@@ -919,12 +1107,19 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       : [
           `${countLine} Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.`,
           ...detail,
-          `Dress each persona in this costume: ${scene?.costume}. Use this pose unless an interaction below changes how they relate: ${scene?.pose}. Use this place: ${scene?.environment}. Expression: ${scene?.expression}. Camera: ${scene?.camera}. Framing: ${scene?.framing}. Lens: ${read?.focal}, at ${read?.aperture}. ${data.light === "reference" ? `Light: ${read?.light}.` : "Light: use the light switch, not the light in the reference."}`,
+          `Place, shared by everyone: ${scene?.environment}. ${people
+            .map((person) =>
+              person.costumeNote || person.costumeDataUrl
+                ? `Dress only ${person.name} in their costume: ${person.costumeNote || "the clothing in their costume picture"}. Do not use the clothes in the main reference.`
+                : `Dress ${person.name} in the costume of the main reference: ${scene?.costume}.`,
+            )
+            .join(" ")} Use this pose unless an interaction below changes how they relate: ${scene?.pose}. ${replaced.has("expression") ? `Expression override: ${scene?.expression}.` : `Expression, taken from the main reference image, not from the persona photographs: ${scene?.expression}.`} Camera: ${scene?.camera}. Framing: ${scene?.framing}. Lens: ${read?.focal}, at ${read?.aperture}. ${data.light === "reference" ? `Light: ${read?.light}.` : "Light: use the light switch, not the light in the reference."}`,
           people.map((person) => `${person.name} measurements: ${person.imagePrompt}`).join(" "),
+          "Body size lock. Upper arm, chest, waist, hip, glute, and thighs come only from the persona body photographs and the measured sizes. Do not borrow them from the main reference or a costume picture.",
           interaction,
           data.note ? `Extra note. It must not break the checklist: ${data.note}` : "No extra note.",
         ].filter(Boolean)),
-    GUARDRAIL,
+    checklist,
   ];
   if (data.realistic) lines.push(REALISTIC_LOOK);
   if (data.amateur) lines.push(AMATEUR_CAMERA);
@@ -934,11 +1129,16 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
   if (data.light === "studio") lines.push(RATIO_LOOK[data.lightRatio]);
   lines.push(ORDINARY_PHOTO);
   if (!continuing) {
+    const keep = [
+      costumeOn ? "" : "costume",
+      replaced.has("environment") ? "" : "place",
+      replaced.has("pose") ? "" : "pose",
+    ].filter(Boolean);
     lines.push(
-      "The ordinary-photo instruction must not turn the shoot into a face swap, and must not replace the costume, place, or pose of the main reference.",
+      `The ordinary-photo instruction must not turn the shoot into a face swap${keep.length ? `, and must not replace the ${keep.join(", ")} of the main reference` : ""}. An override that is on replaces only that one variable.`,
     );
   }
-  lines.push(GUARDRAIL);
+  lines.push(checklist);
   const payload = {
     model: "grok-imagine-image-2.0",
     prompt: lines.join(" "),
@@ -975,10 +1175,10 @@ async function editPhotograph(payload: {
   response_format: string;
   n: number;
 }): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
-  let result = await xai("/images/edits", payload, 150_000);
-  if (!result.ok && /dropped|fetch failed|timeout|timed out|abort|GEN-NET|GEN-429|GEN-5\d\d/i.test(result.error)) {
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    result = await xai("/images/edits", payload, 150_000);
+  let result = await xai("/images/edits", payload, 70_000);
+  if (!result.ok && /GEN-429|GEN-5\d\d|fetch failed|GEN-NET/i.test(result.error) && !/timeout|abort/i.test(result.error)) {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    result = await xai("/images/edits", payload, 70_000);
   }
   if (!result.ok && /response_format|unknown|invalid/i.test(result.error)) {
     const { response_format: _ignored, ...rest } = payload;
@@ -1122,4 +1322,205 @@ export const readTake = createServerFn({ method: "POST" })
     if (job.status === "stopped") return { status: "stopped" as const };
     if (job.status === "ready") return { status: "ready" as const, dataUrl: job.dataUrl };
     return { status: "error" as const, error: job.error };
+  });
+
+function requestIdOf(json: unknown): string {
+  if (!json || typeof json !== "object") return "";
+  const record = json as { request_id?: unknown; id?: unknown };
+  if (typeof record.request_id === "string") return record.request_id;
+  if (typeof record.id === "string") return record.id;
+  return "";
+}
+
+async function xaiGet(path: string, timeoutMs = 30_000): Promise<XaiResult> {
+  const apiKey = process.env.XAI_API_KEY;
+  if (!apiKey) return { ok: false, error: coded("KEY", "Video isn’t available in this preview yet.") };
+  try {
+    const response = await fetch(`https://api.x.ai/v1${path}`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await response.text();
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    if (!response.ok) return { ok: false, error: readError(json, response.status) };
+    return { ok: true, json };
+  } catch (error) {
+    return { ok: false, error: coded("NET", errorMessage(error, "The video service didn’t respond.")) };
+  }
+}
+
+async function downloadVideo(url: string): Promise<string> {
+  if (!publicImageUrl(url)) throw new Error("The video link wasn’t public.");
+  const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+  if (!response.ok) throw new Error("Couldn’t download the video.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > 14_000_000) throw new Error("That video is too large to keep on this phone.");
+  const mime = (response.headers.get("content-type") ?? "video/mp4").split(";")[0] || "video/mp4";
+  return bytesToDataUrl(bytes, mime.startsWith("video/") ? mime : "video/mp4");
+}
+
+export const beginClip = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Missing clip.");
+    const record = input as { prompt?: unknown; image?: unknown; end?: unknown; duration?: unknown; references?: unknown };
+    const prompt = typeof record.prompt === "string" ? record.prompt.trim().slice(0, 1200) : "";
+    if (!prompt) throw new Error("Add a line for the motion, or a script.");
+    const image = typeof record.image === "string" ? assertDataUrl(record.image, "Start frame") : "";
+    if (!image) throw new Error("Choose a start photograph.");
+    const end = typeof record.end === "string" && record.end ? assertDataUrl(record.end, "End frame") : "";
+    const references = Array.isArray(record.references)
+      ? record.references
+          .filter((item): item is string => typeof item === "string" && item.startsWith("data:image/"))
+          .slice(0, 4)
+          .map((url) => assertDataUrl(url, "Reference"))
+      : [];
+    const duration = record.duration === 10 ? 10 : 6;
+    return { prompt, image, end, duration, references };
+  })
+  .handler(async ({ data }) => {
+    const base = {
+      prompt: data.prompt,
+      duration: data.duration,
+      resolution: "720p",
+      aspect_ratio: "9:16",
+      image: { url: data.image },
+    };
+    const withEnd = data.end ? { ...base, last_frame: { url: data.end } } : base;
+    const withRefs = data.references.length
+      ? { ...withEnd, reference_images: data.references.map((url) => ({ url })) }
+      : withEnd;
+    let result = await xai("/videos/generations", { model: "grok-imagine-video-1.5", ...withRefs }, 60_000);
+    if (!result.ok && data.references.length && /reference|unknown|extra|invalid/i.test(result.error)) {
+      result = await xai("/videos/generations", { model: "grok-imagine-video-1.5", ...withEnd }, 60_000);
+    }
+    if (!result.ok && /model/i.test(result.error)) {
+      result = await xai("/videos/generations", { model: "grok-imagine-video", ...withEnd }, 60_000);
+    }
+    if (!result.ok && data.end && /last_frame|unknown|extra|invalid/i.test(result.error)) {
+      result = await xai(
+        "/videos/generations",
+        { model: "grok-imagine-video-1.5", ...base, prompt: `${data.prompt} Finish close to the second photograph.` },
+        60_000,
+      );
+    }
+    if (!result.ok) return { ok: false as const, error: result.error };
+    const requestId = requestIdOf(result.json);
+    if (!requestId) return { ok: false as const, error: coded("FAIL", "The video service didn’t start.") };
+    return { ok: true as const, requestId };
+  });
+
+export const editClip = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Missing clip.");
+    const record = input as { prompt?: unknown; video?: unknown };
+    const prompt = typeof record.prompt === "string" ? record.prompt.trim().slice(0, 800) : "";
+    const video = typeof record.video === "string" ? record.video.trim() : "";
+    if (!prompt) throw new Error("Write what to change.");
+    if (!video.startsWith("data:video/")) throw new Error("That clip can’t be edited.");
+    if (video.length > 12_000_000) throw new Error("That clip is too long to edit. Use a clip of about 8 seconds.");
+    return { prompt, video };
+  })
+  .handler(async ({ data }) => {
+    const payload = {
+      prompt: `${data.prompt} Change only what this asks. Keep the same person, face, body, and everything else.`,
+      video: { url: data.video },
+    };
+    let result = await xai("/videos/edits", { model: "grok-imagine-video", ...payload }, 60_000);
+    if (!result.ok && /model/i.test(result.error)) {
+      result = await xai("/videos/edits", { model: "grok-imagine-video-1.5", ...payload }, 60_000);
+    }
+    if (!result.ok) return { ok: false as const, error: result.error };
+    const requestId = requestIdOf(result.json);
+    if (!requestId) return { ok: false as const, error: coded("FAIL", "The edit didn’t start.") };
+    return { ok: true as const, requestId };
+  });
+
+export const readClip = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object" || typeof (input as { requestId?: unknown }).requestId !== "string") {
+      throw new Error("Missing clip.");
+    }
+    return { requestId: (input as { requestId: string }).requestId };
+  })
+  .handler(async ({ data }) => {
+    const result = await xaiGet(`/videos/${encodeURIComponent(data.requestId)}`);
+    if (!result.ok) return { ok: false as const, error: result.error };
+    const record = result.json as {
+      status?: string;
+      error?: { message?: string } | string;
+      video?: { url?: string };
+    };
+    const status = (record?.status ?? "").toLowerCase();
+    if (status === "failed" || status === "expired") {
+      const reason = typeof record.error === "string" ? record.error : record.error?.message;
+      return { ok: false as const, error: coded("FAIL", reason || "The video didn’t finish.") };
+    }
+    if (status !== "done") return { ok: true as const, status: "running" as const };
+    const url = record.video?.url;
+    if (!url) return { ok: false as const, error: coded("EMPTY", "The video service returned no clip.") };
+    try {
+      return { ok: true as const, status: "ready" as const, dataUrl: await downloadVideo(url) };
+    } catch (error) {
+      return { ok: false as const, error: coded("READ", errorMessage(error, "Couldn’t save the video.")) };
+    }
+  });
+
+const TONE_LINE: Record<string, string> = {
+  slow: "<slow>I'm here. Say what happens next.</slow>",
+  fast: "<fast>I'm here. Say what happens next.</fast>",
+  joy: "I'm here, and I'm glad. Say what happens next.",
+  excitement: "<loud>I'm here. Say what happens next.</loud>",
+  sleepy: "<soft>I'm here. Say what happens next.</soft>",
+  high: "I'm here. Say what happens next.",
+  love: "<soft>I'm here. Say what happens next.</soft>",
+  sensual: "<whisper>I'm here. Say what happens next.</whisper>",
+  energetic: "<fast>I'm here. Let's go.</fast>",
+};
+
+export const speakVoice = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Missing voice.");
+    const record = input as { voice?: unknown; tone?: unknown };
+    const voice = typeof record.voice === "string" ? record.voice.trim().toLowerCase().slice(0, 20) : "";
+    const tone = typeof record.tone === "string" ? record.tone : "joy";
+    if (!voice) throw new Error("Choose a voice.");
+    return { voice, tone };
+  })
+  .handler(async ({ data }) => {
+    const apiKey = process.env.XAI_API_KEY;
+    if (!apiKey) return { ok: false as const, error: coded("KEY", "Voice isn’t available in this preview yet.") };
+    const body = {
+      model: "grok-voice-tts-1.0",
+      input: TONE_LINE[data.tone] ?? TONE_LINE.joy,
+      voice: data.voice,
+      response_format: "mp3",
+    };
+    try {
+      const response = await fetch("https://api.x.ai/v1/audio/speech", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(40_000),
+      });
+      if (!response.ok) {
+        const text = await response.text();
+        let json: unknown = null;
+        try {
+          json = text ? JSON.parse(text) : null;
+        } catch {
+          json = null;
+        }
+        return { ok: false as const, error: readError(json, response.status) };
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength < 200) return { ok: false as const, error: coded("EMPTY", "That voice didn’t come back.") };
+      return { ok: true as const, dataUrl: bytesToDataUrl(bytes, "audio/mpeg") };
+    } catch (error) {
+      return { ok: false as const, error: coded("NET", errorMessage(error, "The voice service didn’t respond.")) };
+    }
   });

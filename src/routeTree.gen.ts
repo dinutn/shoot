@@ -10,6 +10,8 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as GalleryRouteImport } from './routes/gallery'
+import { Route as VideoRouteImport } from './routes/video'
 import { Route as PeopleIndexRouteImport } from './routes/people/index'
 import { Route as PeoplePersonaIdRouteImport } from './routes/people/$personaId'
 import { Route as PostsIndexRouteImport } from './routes/posts/index'
@@ -18,6 +20,16 @@ import { Route as PostsPostIdRouteImport } from './routes/posts/$postId'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GalleryRoute = GalleryRouteImport.update({
+  id: '/gallery',
+  path: '/gallery',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const VideoRoute = VideoRouteImport.update({
+  id: '/video',
+  path: '/video',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PeopleIndexRoute = PeopleIndexRouteImport.update({
@@ -43,6 +55,8 @@ const PostsPostIdRoute = PostsPostIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/gallery': typeof GalleryRoute
+  '/video': typeof VideoRoute
   '/people/$personaId': typeof PeoplePersonaIdRoute
   '/posts/$postId': typeof PostsPostIdRoute
   '/people/': typeof PeopleIndexRoute
@@ -50,6 +64,8 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/gallery': typeof GalleryRoute
+  '/video': typeof VideoRoute
   '/people/$personaId': typeof PeoplePersonaIdRoute
   '/posts/$postId': typeof PostsPostIdRoute
   '/people': typeof PeopleIndexRoute
@@ -58,6 +74,8 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/gallery': typeof GalleryRoute
+  '/video': typeof VideoRoute
   '/people/$personaId': typeof PeoplePersonaIdRoute
   '/posts/$postId': typeof PostsPostIdRoute
   '/people/': typeof PeopleIndexRoute
@@ -66,12 +84,27 @@ export interface FileRoutesById {
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/people/$personaId' | '/posts/$postId' | '/people/' | '/posts/'
+    | '/'
+    | '/gallery'
+    | '/video'
+    | '/people/$personaId'
+    | '/posts/$postId'
+    | '/people/'
+    | '/posts/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/people/$personaId' | '/posts/$postId' | '/people' | '/posts'
+  to:
+    | '/'
+    | '/gallery'
+    | '/video'
+    | '/people/$personaId'
+    | '/posts/$postId'
+    | '/people'
+    | '/posts'
   id:
     | '__root__'
     | '/'
+    | '/gallery'
+    | '/video'
     | '/people/$personaId'
     | '/posts/$postId'
     | '/people/'
@@ -80,6 +113,8 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  GalleryRoute: typeof GalleryRoute
+  VideoRoute: typeof VideoRoute
   PeoplePersonaIdRoute: typeof PeoplePersonaIdRoute
   PostsPostIdRoute: typeof PostsPostIdRoute
   PeopleIndexRoute: typeof PeopleIndexRoute
@@ -93,6 +128,20 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/gallery': {
+      id: '/gallery'
+      path: '/gallery'
+      fullPath: '/gallery'
+      preLoaderRoute: typeof GalleryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/video': {
+      id: '/video'
+      path: '/video'
+      fullPath: '/video'
+      preLoaderRoute: typeof VideoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/people/': {
@@ -128,6 +177,8 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  GalleryRoute: GalleryRoute,
+  VideoRoute: VideoRoute,
   PeoplePersonaIdRoute: PeoplePersonaIdRoute,
   PostsPostIdRoute: PostsPostIdRoute,
   PeopleIndexRoute: PeopleIndexRoute,

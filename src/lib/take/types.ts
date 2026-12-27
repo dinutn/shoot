@@ -24,10 +24,61 @@ export type HairReading = {
   style: string;
 };
 
+export type BodyForm = {
+  upperArm: number;
+  chest: number;
+  waist: number;
+  hip: number;
+  glute: number;
+  thigh: number;
+  sideMeasured: boolean;
+};
+
+function ratio(value: unknown, min: number, max: number): number | null {
+  const number = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(number) || number < min || number > max) return null;
+  return Math.round(number * 100) / 100;
+}
+
+function firstRatio(raw: Record<string, unknown>, keys: string[], min: number, max: number): number | null {
+  for (const key of keys) {
+    const found = ratio(raw[key], min, max);
+    if (found != null) return found;
+  }
+  return null;
+}
+
+export function readBodyForm(value: unknown): BodyForm | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const upperArm = firstRatio(raw, ["upperArm", "arm"], 0.15, 0.9);
+  const chest = firstRatio(raw, ["chest", "bust"], 1.1, 3.6);
+  const waist = firstRatio(raw, ["waist"], 0.9, 3.2);
+  const hip = firstRatio(raw, ["hip"], 1.2, 3.6);
+  const glute = firstRatio(raw, ["glute", "seatDepth"], 0.5, 2.8);
+  const thigh = firstRatio(raw, ["thigh", "thighs"], 0.35, 1.8);
+  if (upperArm == null || chest == null || waist == null || hip == null || glute == null || thigh == null) return null;
+  return {
+    upperArm,
+    chest,
+    waist,
+    hip,
+    glute,
+    thigh,
+    sideMeasured: raw.sideMeasured === true,
+  };
+}
+
+export function bodySizeLine(form: BodyForm | null | undefined): string {
+  if (!form) return "";
+  return `Persona body sizes measured from the body photographs, in head widths. Use these exact sizes. Do not slim or enlarge them: upper arm ${form.upperArm}, chest ${form.chest}, waist ${form.waist}, hip ${form.hip}, glute ${form.glute}, thighs ${form.thigh}.`;
+}
+
 export type BodyReading = {
   type: string;
   build: string;
   proportions: string;
+  form: BodyForm | null;
 };
 
 export type StatureReading = {
@@ -81,12 +132,151 @@ export type GrokSource = {
 
 export type PhotoKind = "face" | "body";
 
+export const VOICE_TONES = [
+  { id: "slow", label: "Slow" },
+  { id: "fast", label: "Fast" },
+  { id: "joy", label: "Joy" },
+  { id: "excitement", label: "Excitement" },
+  { id: "sleepy", label: "Sleepy" },
+  { id: "high", label: "High" },
+  { id: "love", label: "Love" },
+  { id: "sensual", label: "Sensual" },
+  { id: "energetic", label: "Energetic" },
+] as const;
+
+export type VoiceTone = (typeof VOICE_TONES)[number]["id"];
+
+export const GENERATED_VOICES = [
+  { id: "eve", label: "Eve" },
+  { id: "ara", label: "Ara" },
+  { id: "rex", label: "Rex" },
+  { id: "sal", label: "Sal" },
+  { id: "leo", label: "Leo" },
+  { id: "luna", label: "Luna" },
+] as const;
+
+export type PersonaVoice = {
+  id: string;
+  name: string;
+  tone: VoiceTone;
+  blobId: string;
+  kind: "sample" | "generated";
+  isDefault: boolean;
+};
+
+export function normalizeVoices(value: unknown): PersonaVoice[] {
+  if (!Array.isArray(value)) return [];
+  const tones = new Set(VOICE_TONES.map((tone) => tone.id));
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const voice = item as Partial<PersonaVoice>;
+    if (!voice.id || !voice.blobId || !voice.tone || !tones.has(voice.tone)) return [];
+    return [
+      {
+        id: voice.id,
+        name: (voice.name || "Voice").slice(0, 40),
+        tone: voice.tone,
+        blobId: voice.blobId,
+        kind: voice.kind === "generated" ? ("generated" as const) : ("sample" as const),
+        isDefault: voice.isDefault === true,
+      },
+    ];
+  }).slice(0, 6);
+}
+
 export type PersonaPhoto = {
   id: string;
   blobId: string;
   kind: PhotoKind;
   sourceUrl?: string;
+  view?: string;
 };
+
+export const BODY_VIEWS = [
+  { id: "front", label: "Front", words: ["front", "facing", "face on", "toward the camera"] },
+  { id: "back", label: "Back", words: ["back", "behind", "from behind", "rear"] },
+  { id: "side", label: "Side", words: ["side", "profile", "three-quarter", "three quarter"] },
+  { id: "upper", label: "Upper", words: ["upper", "torso", "chest", "waist up", "bust"] },
+  { id: "lower", label: "Lower", words: ["lower", "hips", "legs", "waist down", "thigh"] },
+] as const;
+
+export function bodyViewLabel(id: string | undefined): string {
+  if (!id) return "";
+  return BODY_VIEWS.find((view) => view.id === id)?.label ?? "";
+}
+
+export function viewScore(viewId: string | undefined, text: string): number {
+  const view = BODY_VIEWS.find((item) => item.id === viewId);
+  if (!view || !text) return 0;
+  const hay = text.toLowerCase();
+  return view.words.reduce((score, word) => score + (hay.includes(word) ? 1 : 0), 0);
+}
+
+export function pickBodyPhotos<T extends { id: string; view?: string }>(photos: T[], cap: number): T[] {
+  const rank = (view?: string) => {
+    const index = BODY_VIEWS.findIndex((item) => item.id === view);
+    return index < 0 ? 99 : index;
+  };
+  const ordered = [...photos].sort((a, b) => rank(a.view) - rank(b.view));
+  const picked: T[] = [];
+  const used = new Set<string>();
+  for (const photo of ordered) {
+    if (photo.view && used.has(photo.view)) continue;
+    picked.push(photo);
+    if (photo.view) used.add(photo.view);
+    if (picked.length >= cap) return picked;
+  }
+  for (const photo of ordered) {
+    if (picked.some((item) => item.id === photo.id)) continue;
+    picked.push(photo);
+    if (picked.length >= cap) break;
+  }
+  return picked;
+}
+
+export type PersonaDefault = {
+  id: string;
+  name: string;
+  note: string;
+  blobId: string | null;
+  enabled: boolean;
+};
+
+export const DEFAULT_SUGGESTIONS = [
+  "Hairstyle",
+  "Watch",
+  "Mangalsutra",
+  "Chain",
+  "Bangle",
+  "Earrings",
+  "Nose stud",
+  "Birth marks and moles",
+  "Makeup",
+] as const;
+
+export function normalizeDefaults(value: unknown): PersonaDefault[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const items: PersonaDefault[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Partial<PersonaDefault>;
+    const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 40) : "";
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      id: typeof raw.id === "string" && raw.id ? raw.id : crypto.randomUUID(),
+      name,
+      note: typeof raw.note === "string" ? raw.note.trim().slice(0, 160) : "",
+      blobId: typeof raw.blobId === "string" && raw.blobId ? raw.blobId : null,
+      enabled: raw.enabled !== false,
+    });
+    if (items.length === 8) break;
+  }
+  return items;
+}
 
 export type Persona = {
   id: string;
@@ -96,7 +286,10 @@ export type Persona = {
   photos: PersonaPhoto[];
   coverPhotoId: string | null;
   analysis: Analysis | null;
+  bodyFigureId: string | null;
   grokSources: GrokSource[];
+  voices: PersonaVoice[];
+  defaults: PersonaDefault[];
 };
 
 export type ReferenceImage = {
@@ -143,6 +336,38 @@ export type SceneOverride = {
   sourceUrl: string;
 };
 
+export type PersonaCostume = {
+  personaId: string;
+  enabled: boolean;
+  note: string;
+  blobId: string | null;
+  sourceUrl: string;
+};
+
+export function emptyCostume(personaId: string): PersonaCostume {
+  return { personaId, enabled: false, note: "", blobId: null, sourceUrl: "" };
+}
+
+export function normalizeCostumes(value: unknown): PersonaCostume[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const costumes: PersonaCostume[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Partial<PersonaCostume>;
+    if (typeof raw.personaId !== "string" || !raw.personaId || seen.has(raw.personaId)) continue;
+    seen.add(raw.personaId);
+    costumes.push({
+      personaId: raw.personaId,
+      enabled: Boolean(raw.enabled),
+      note: typeof raw.note === "string" ? raw.note.slice(0, 400) : "",
+      blobId: typeof raw.blobId === "string" && raw.blobId ? raw.blobId : null,
+      sourceUrl: typeof raw.sourceUrl === "string" ? raw.sourceUrl.slice(0, 500) : "",
+    });
+  }
+  return costumes.slice(0, 6);
+}
+
 /** Face, body, and the scene already use three of the five edit images. */
 export const MAX_OVERRIDE_IMAGES = 2;
 
@@ -179,6 +404,11 @@ export function overrideImageCount(overrides: SceneOverride[]): number {
   return liveOverrides(overrides).filter((item) => item.blobId).length;
 }
 
+export function shotPictureCount(overrides: SceneOverride[], costumes: PersonaCostume[]): number {
+  const costumePictures = costumes.filter((item) => item.enabled && item.blobId).length;
+  return overrideImageCount(overrides) + costumePictures;
+}
+
 export type Post = {
   id: string;
   title: string;
@@ -200,6 +430,7 @@ export type Post = {
   light: LightMode;
   lightRatio: LightRatio;
   overrides: SceneOverride[];
+  costumes: PersonaCostume[];
   references: ReferenceImage[];
   frames: Frame[];
 };

@@ -1,6 +1,7 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
+import { OverrideCard } from "@/components/take/override-card";
 import { LightPreview } from "@/components/take/light-preview";
 import { BackLink, Panel } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,7 @@ import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
 import { getBlob, putBlob } from "@/lib/take/db";
 import { analyzePersona, beginTake, draftCaption, fetchInstagram, pullImage, pullPublicImage, readTake, stopTake, suggestInteractions } from "@/lib/take/functions";
 import { instagramTarget } from "@/lib/take/ig-parse";
-import { blobToApiDataUrl, coverSceneFace, dataUrlToBlob, downloadBlob, fileToJpegBlob } from "@/lib/take/images";
+import { blobToApiDataUrl, blobToDataUrl, coverOverridePerson, dataUrlToBlob, downloadBlob, fileToJpegBlob } from "@/lib/take/images";
 import { useStudio } from "@/lib/take/store";
 import { onResume } from "@/lib/take/resume";
 import {
@@ -22,9 +23,12 @@ import {
   liveOverrides,
   matchReport,
   overrideImageCount,
+  shotPictureCount,
+  emptyCostume,
   personaCanTake,
-  photoKind,
   photosOf,
+  pickBodyPhotos,
+  bodySizeLine,
   slugName,
   stampConfidence,
   nextVersion,
@@ -58,7 +62,12 @@ function identityLine(person: Persona): string {
   const measured = face
     ? `Shape: ${face.shape}. Eyes: ${face.eyes}. Brows: ${face.brows}. Nose: ${face.nose}. Lips: ${face.lips}. Skin: ${face.skin}. Marks: ${face.marks}. Hair: ${[hair?.length, hair?.color, hair?.style].filter(Boolean).join(" ")}.`
     : "";
-  const parts = [measured, person.analysis?.imagePrompt ?? ""];
+  const sizes = bodySizeLine(person.analysis?.body?.form);
+  const kept = (person.defaults ?? []).filter((item) => item.enabled);
+  const defaults = kept.length
+    ? `Always keep these on this person: ${kept.map((item) => (item.note ? `${item.name}, ${item.note}` : item.name)).join(". ")}.`
+    : "";
+  const parts = [measured, sizes, defaults, person.analysis?.imagePrompt ?? ""];
   for (const source of person.grokSources ?? []) {
     const line = source.visualIdentity.trim();
     if (!line || parts.some((part) => part.includes(line.slice(0, 48)))) continue;
@@ -136,12 +145,14 @@ function PostStudio({ postId }: { postId: string }) {
   const removePost = useStudio((state) => state.removePost);
   const setOverride = useStudio((state) => state.setOverride);
   const setOverrideImage = useStudio((state) => state.setOverrideImage);
+  const setCostume = useStudio((state) => state.setCostume);
+  const setCostumeImage = useStudio((state) => state.setCostumeImage);
   const uploadRef = useRef<HTMLInputElement>(null);
   const overrideFile = useRef<HTMLInputElement>(null);
-  const overrideTarget = useRef<ScenePartId | null>(null);
+  const overrideTarget = useRef<string | null>(null);
   const [link, setLink] = useState(post?.instagramUrl ?? "");
-  const [overrideLinks, setOverrideLinks] = useState<Partial<Record<ScenePartId, string>>>({});
-  const [linkingPart, setLinkingPart] = useState<ScenePartId | null>(null);
+  const [overrideLinks, setOverrideLinks] = useState<Record<string, string>>({});
+  const [linkingPart, setLinkingPart] = useState<string | null>(null);
   const [loadingLink, setLoadingLink] = useState(false);
   const [taking, setTaking] = useState(false);
   const [progress, setProgress] = useState("");
@@ -151,7 +162,7 @@ function PostStudio({ postId }: { postId: string }) {
   const [stack, setStack] = useState(0);
   const [busyFrame, setBusyFrame] = useState<string | null>(null);
   const [readingPair, setReadingPair] = useState(false);
-  const [overrideTab, setOverrideTab] = useState<ScenePartId>("environment");
+  const [overrideTab, setOverrideTab] = useState<ScenePartId>("pose");
   const resumeRef = useRef<() => void>(() => undefined);
   const stopRequested = useRef(false);
 
@@ -180,7 +191,7 @@ function PostStudio({ postId }: { postId: string }) {
   const stackFrames = post.frames.slice().sort((a, b) => a.createdAt - b.createdAt);
   const stackIndex = Math.min(stack, Math.max(0, stackFrames.length - 1));
   const currentFrame = stackFrames[stackIndex];
-  const pictured = overrideImageCount(post.overrides);
+  const pictured = shotPictureCount(post.overrides, post.costumes ?? []);
 
   async function loadLink(event: React.FormEvent) {
     event.preventDefault();
@@ -281,7 +292,7 @@ function PostStudio({ postId }: { postId: string }) {
     }
     const continuing = Boolean(frame.fromFrameId);
     const faceLimit = selected.length > 1 ? 1 : 3;
-    const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string }[] = [];
+    const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] = [];
     for (const person of selected) {
       const faces = photosOf(person, "face");
       const coverId = coverBlobId(person);
@@ -296,17 +307,40 @@ function PostStudio({ postId }: { postId: string }) {
         await patchFrame(postId, frame.id, { status: "error", error: `The face photos for ${person.name} are missing.` });
         return;
       }
-      const bodyPhoto = person.photos.find((photo) => photoKind(photo) === "body");
-      const bodyBlob = bodyPhoto ? await getBlob(bodyPhoto.blobId) : null;
-      if (!continuing && !bodyBlob) {
+      const bodyPhotos = pickBodyPhotos(photosOf(person, "body"), selected.length > 1 ? 2 : 3);
+      const bodyRefs: { dataUrl: string; view: string }[] = [];
+      for (const photo of bodyPhotos) {
+        const blob = await getBlob(photo.blobId);
+        if (blob) bodyRefs.push({ dataUrl: await blobToApiDataUrl(blob), view: photo.view ?? "" });
+      }
+      if (!continuing && !bodyRefs.length) {
         await patchFrame(postId, frame.id, { status: "error", error: `Add a clothed body photo for ${person.name}.` });
         return;
+      }
+      const costume = (livePost?.costumes ?? []).find((item) => item.personaId === person.id && item.enabled);
+      let costumeDataUrl = "";
+      if (!continuing && costume?.blobId) {
+        const costumeBlob = await getBlob(costume.blobId);
+        if (costumeBlob) costumeDataUrl = await blobToApiDataUrl(await coverOverridePerson(costumeBlob));
+      }
+      const defaults: { name: string; note: string; dataUrl: string }[] = [];
+      for (const item of (person.defaults ?? []).filter((entry) => entry.enabled).slice(0, 8)) {
+        let dataUrl = "";
+        if (item.blobId && defaults.filter((entry) => entry.dataUrl).length < 2) {
+          const blob = await getBlob(item.blobId);
+          if (blob) dataUrl = await blobToApiDataUrl(blob);
+        }
+        defaults.push({ name: item.name, note: item.note, dataUrl });
       }
       people.push({
         name: person.name,
         imagePrompt: identityLine(person),
         faceDataUrls,
-        bodyDataUrl: bodyBlob ? await blobToApiDataUrl(bodyBlob) : "",
+        bodyDataUrl: bodyRefs[0]?.dataUrl ?? "",
+        bodyRefs,
+        costumeNote: continuing ? "" : (costume?.note.trim() ?? ""),
+        costumeDataUrl,
+        defaults,
       });
     }
     let anchorDataUrl = "";
@@ -324,8 +358,11 @@ function PostStudio({ postId }: { postId: string }) {
       await patchFrame(postId, frame.id, { status: "error", error: "That reference is missing." });
       return;
     }
-    const overrides = continuing ? [] : liveOverrides(livePost?.overrides ?? []);
-    if (overrideImageCount(overrides) > MAX_OVERRIDE_IMAGES) {
+    const costumeOn = (livePost?.costumes ?? []).some((item) => item.enabled && (item.note.trim() || item.blobId));
+    const overrides = continuing
+      ? []
+      : liveOverrides(livePost?.overrides ?? []).filter((item) => !(costumeOn && item.id === "costume"));
+    if (shotPictureCount(overrides, continuing ? [] : (livePost?.costumes ?? []).filter((item) => item.enabled)) > MAX_OVERRIDE_IMAGES) {
       await patchFrame(postId, frame.id, {
         status: "error",
         error: "Only two override pictures can go with the face, the body, and the main reference.",
@@ -349,7 +386,7 @@ function PostStudio({ postId }: { postId: string }) {
       overridePayload.push({
         id: item.id,
         note: item.note.trim(),
-        dataUrl: await blobToApiDataUrl(blob),
+        dataUrl: await blobToApiDataUrl(await coverOverridePerson(blob)),
       });
     }
     if (shootsInFlight.has(frame.id)) return;
@@ -362,7 +399,7 @@ function PostStudio({ postId }: { postId: string }) {
         bodyDataUrl: first?.bodyDataUrl ?? "",
         people,
         interaction: livePost?.interaction ?? "reference",
-        sceneDataUrl: sceneBlob ? await blobToApiDataUrl(await coverSceneFace(sceneBlob)) : "",
+        sceneDataUrl: sceneBlob ? await blobToApiDataUrl(sceneBlob) : "",
         anchorDataUrl,
         imagePrompt: first?.imagePrompt ?? "",
         note: frame.note,
@@ -432,7 +469,7 @@ function PostStudio({ postId }: { postId: string }) {
           await patchFrame(postId, frame.id, { status: "error", error: status.error });
           return;
         }
-        await sleep(2000);
+        await sleep(1000);
       }
       restart = true;
     } catch (err) {
@@ -521,7 +558,7 @@ function PostStudio({ postId }: { postId: string }) {
       setError("Choose a person.");
       return;
     }
-    if (overrideImageCount(livePost.overrides) > MAX_OVERRIDE_IMAGES) {
+    if (shotPictureCount(livePost.overrides, livePost.costumes ?? []) > MAX_OVERRIDE_IMAGES) {
       setError("Only two override pictures can go with the face, the body, and the main reference.");
       return;
     }
@@ -658,19 +695,20 @@ function PostStudio({ postId }: { postId: string }) {
     setNotice("Saved on this phone. Open it from Posts whenever you want to edit.");
   }
 
-  async function onOverrideFile(id: ScenePartId, list: FileList | null) {
+  async function onOverrideFile(id: string, list: FileList | null) {
     const file = list?.[0];
     if (!file) return;
     setError("");
     try {
       const blob = await fileToJpegBlob(file, 1280, 0.86);
-      await setOverrideImage(postId, id, blob);
+      if (id.startsWith("costume:")) await setCostumeImage(postId, id.slice("costume:".length), blob);
+      else await setOverrideImage(postId, id as ScenePartId, blob);
     } catch (err) {
       setError(message(err));
     }
   }
 
-  async function onOverrideLink(id: ScenePartId, event: React.FormEvent) {
+  async function onOverrideLink(id: string, event: React.FormEvent) {
     event.preventDefault();
     const form = event.currentTarget;
     const field = form instanceof HTMLFormElement ? form.elements.namedItem(`over-link-${id}`) : null;
@@ -714,7 +752,8 @@ function PostStudio({ postId }: { postId: string }) {
         dataUrl = pulled.dataUrl;
       }
       const blob = await fileToJpegBlob(dataUrlToBlob(dataUrl), 1280, 0.86);
-      await setOverrideImage(postId, id, blob, raw);
+      if (id.startsWith("costume:")) await setCostumeImage(postId, id.slice("costume:".length), blob, raw);
+      else await setOverrideImage(postId, id as ScenePartId, blob, raw);
       setOverrideLinks((current) => ({ ...current, [id]: "" }));
     } catch (err) {
       setError(message(err));
@@ -727,6 +766,15 @@ function PostStudio({ postId }: { postId: string }) {
     setError("");
     try {
       await setOverride(postId, id, { enabled });
+    } catch (err) {
+      setError(message(err));
+    }
+  }
+
+  async function toggleCostume(personaId: string, enabled: boolean) {
+    setError("");
+    try {
+      await setCostume(postId, personaId, { enabled });
     } catch (err) {
       setError(message(err));
     }
@@ -910,7 +958,7 @@ function PostStudio({ postId }: { postId: string }) {
               }}
             />
             <p className="mt-3 text-sm leading-relaxed text-muted">
-              Swipe the stack. Tap the frame to use it as the main reference. A carousel link loads every still.
+              Tap a thumbnail to use it as the main reference. A carousel link loads every still.
             </p>
             {post.references.length > 0 ? (
               <div className="mt-3 flex gap-2">
@@ -1153,13 +1201,10 @@ function PostStudio({ postId }: { postId: string }) {
           <section className="mb-8">
             <h2 className="mb-1 text-lg font-medium">Overrides</h2>
             <p className="mb-3 text-sm leading-relaxed text-muted">
-              Every variable starts from the main reference, including camera angle, framing, focal length, aperture, and whether the light is soft or hard. Turn a switch on
-              only to replace that one variable. The picture or link is used for that variable alone, never for a face
-              or a body.
+              Environment is shared. Costume belongs to each person. Everything else starts from the main reference. Turn a switch on only to replace that one variable. The picture or link is used for that variable alone, never for a face or a body.
             </p>
             <p className="mb-3 text-xs leading-relaxed text-faint">
-              Override pictures {pictured} of {MAX_OVERRIDE_IMAGES}. The face, the body, and the main reference already
-              use three of the five pictures a take can carry. The lens stays with the main reference.
+              Override pictures {pictured} of {MAX_OVERRIDE_IMAGES}. The face, the body, and the main reference already use pictures a take can carry.
             </p>
             <input
               ref={overrideFile}
@@ -1172,8 +1217,68 @@ function PostStudio({ postId }: { postId: string }) {
                 event.target.value = "";
               }}
             />
+            <h3 className="mb-2 text-sm font-medium">Common environment</h3>
+            <ul className="mb-6 grid gap-3">
+              {SCENE_PARTS.filter((part) => part.id === "environment").map((part) => {
+                const item = post.overrides.find((entry) => entry.id === part.id);
+                return (
+                  <OverrideCard
+                    key={part.id}
+                    id={part.id}
+                    label="Common environment"
+                    uses={part.uses}
+                    enabled={Boolean(item?.enabled)}
+                    note={item?.note ?? ""}
+                    blobId={item?.blobId ?? null}
+                    sourceUrl={item?.sourceUrl ?? ""}
+                    link={overrideLinks[part.id] ?? ""}
+                    linking={linkingPart === part.id}
+                    onToggle={(enabled) => void togglePart(part.id, enabled)}
+                    onNote={(note) => void setOverride(postId, part.id, { note }).catch((err) => setError(message(err)))}
+                    onPick={() => {
+                      overrideTarget.current = part.id;
+                      overrideFile.current?.click();
+                    }}
+                    onRemove={() => void setOverrideImage(postId, part.id, null).catch((err) => setError(message(err)))}
+                    onLinkChange={(value) => setOverrideLinks((current) => ({ ...current, [part.id]: value }))}
+                    onLink={(event) => void onOverrideLink(part.id, event)}
+                  />
+                );
+              })}
+            </ul>
+            <h3 className="mb-2 text-sm font-medium">Costume</h3>
+            {pickedPeople.length === 0 ? <p className="mb-6 text-sm text-muted">Choose a person to set a costume.</p> : null}
+            <ul className="mb-6 grid gap-3">
+              {pickedPeople.map((person) => {
+                const item = (post.costumes ?? []).find((entry) => entry.personaId === person.id) ?? emptyCostume(person.id);
+                const key = `costume:${person.id}`;
+                return (
+                  <OverrideCard
+                    key={person.id}
+                    id={key}
+                    label={`${person.name}’s costume`}
+                    uses="this person’s clothing and costume"
+                    enabled={item.enabled}
+                    note={item.note}
+                    blobId={item.blobId}
+                    sourceUrl={item.sourceUrl}
+                    link={overrideLinks[key] ?? ""}
+                    linking={linkingPart === key}
+                    onToggle={(enabled) => void toggleCostume(person.id, enabled)}
+                    onNote={(note) => void setCostume(postId, person.id, { note }).catch((err) => setError(message(err)))}
+                    onPick={() => {
+                      overrideTarget.current = key;
+                      overrideFile.current?.click();
+                    }}
+                    onRemove={() => void setCostumeImage(postId, person.id, null).catch((err) => setError(message(err)))}
+                    onLinkChange={(value) => setOverrideLinks((current) => ({ ...current, [key]: value }))}
+                    onLink={(event) => void onOverrideLink(key, event)}
+                  />
+                );
+              })}
+            </ul>
             <div className="mb-3 flex gap-1 overflow-x-auto pb-1">
-              {SCENE_PARTS.map((part) => {
+              {SCENE_PARTS.filter((part) => part.id !== "environment" && part.id !== "costume").map((part) => {
                 const item = post.overrides.find((entry) => entry.id === part.id);
                 const selectedTab = overrideTab === part.id;
                 return (
@@ -1465,62 +1570,26 @@ function ReferenceStack({
   onToggle: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
-  const scroller = useRef<HTMLDivElement>(null);
-  const [index, setIndex] = useState(0);
-  const current = Math.min(index, Math.max(0, references.length - 1));
-  const frame = references[current];
-
-  function go(next: number) {
-    const clamped = Math.max(0, Math.min(references.length - 1, next));
-    setIndex(clamped);
-    const el = scroller.current;
-    if (!el) return;
-    el.scrollTo({ left: clamped * el.clientWidth, behavior: "smooth" });
-  }
-
-  if (!frame) return null;
+  if (!references.length) return null;
 
   return (
-    <div>
-      <div
-        ref={scroller}
-        className="flex snap-x snap-mandatory overflow-x-auto rounded-lg border border-line bg-paper [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          const width = el.clientWidth || 1;
-          const next = Math.max(0, Math.min(references.length - 1, Math.round(el.scrollLeft / width)));
-          setIndex(next);
-        }}
-      >
-        {references.map((reference, slide) => (
-          <div key={reference.id} className="w-full shrink-0 snap-center p-1">
-            <button
-              type="button"
-              aria-pressed={reference.selected}
-              className={`block w-full rounded-md ${reference.selected ? "ring-2 ring-ink" : "opacity-70"}`}
-              onClick={() => onToggle(reference.id)}
-            >
-              <BlobImage blobId={reference.blobId} alt={`Reference ${slide + 1}`} className="aspect-[3/4] w-full rounded-sm" />
-            </button>
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex items-center justify-between gap-2">
-        <Button variant="secondary" disabled={current <= 0} onClick={() => go(current - 1)}>
-          Previous
-        </Button>
-        <p className="text-sm tabular-nums text-muted">
-          {current + 1} / {references.length}
-          {frame.selected ? " · Selected" : ""}
-        </p>
-        <Button variant="secondary" disabled={current >= references.length - 1} onClick={() => go(current + 1)}>
-          Next
-        </Button>
-      </div>
-      <Button variant="ghost" className="mt-1" onClick={() => onRemove(frame.id)}>
-        Remove this frame
-      </Button>
-    </div>
+    <ul className="grid grid-cols-3 gap-2">
+      {references.map((reference, slide) => (
+        <li key={reference.id}>
+          <button
+            type="button"
+            aria-pressed={reference.selected}
+            className={`block w-full rounded-md ${reference.selected ? "ring-2 ring-ink" : "opacity-70"}`}
+            onClick={() => onToggle(reference.id)}
+          >
+            <BlobImage blobId={reference.blobId} alt={`Reference ${slide + 1}`} className="aspect-[3/4] w-full rounded-sm object-cover" />
+          </button>
+          <button type="button" className="mt-1 text-xs text-muted" onClick={() => onRemove(reference.id)}>
+            Remove
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -1782,3 +1851,4 @@ function FrameCard({
     </div>
   );
 }
+
