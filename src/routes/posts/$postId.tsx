@@ -77,6 +77,7 @@ import {
   type Persona,
   type ScenePartId,
 } from "@/lib/take/types";
+import { SavedShoots } from "@/components/take/saved-shoots";
 import { LeftToday } from "@/components/take/account";
 import { EmptyBox } from "@/components/take/parts";
 import { KindSwitch } from "@/components/take/kind-switch";
@@ -1469,7 +1470,7 @@ function PostStudio({ postId }: { postId: string }) {
         </Button>
       </div>
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-8">
-        <div className="grid gap-5">
+        <div className="grid min-w-0 gap-5">
           <div className="flex items-center gap-2.5">
             <TextField
               aria-label="Shoot name"
@@ -1494,6 +1495,7 @@ function PostStudio({ postId }: { postId: string }) {
               New shoot
             </Button>
           </div>
+          <SavedShoots currentId={postId} />
 
           <section>
             <Label>01 Create</Label>

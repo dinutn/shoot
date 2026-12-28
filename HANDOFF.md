@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v82**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v83**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -16,6 +16,8 @@ More than one tool works on `studio-redesign`, one at a time.
 The tabs are Desk, Models, Shoot, Edit, Post and Gallery. Shoot, Edit and Post are three steps of one shoot: `/posts/$postId?step=shoot|edit|post`. `/shoot`, `/edit` and `/post` open the shoot last worked on. Keep the three steps in one mounted route, because a running shoot lives in that component. In the code a model is still a `Persona` and a shoot is still a `Post`, so photos saved by v71 keep working.
 
 The layout is responsive: one column on a phone, and two columns from the `lg` width up. The tab bar moves to the header from `md`.
+
+Shoot lists the saved shoots (`savedAt`) under New shoot: [src/components/take/saved-shoots.tsx](src/components/take/saved-shoots.tsx).
 
 A frame with `keep: false` stays out of the post, the share and the download. Removing a picture waits five seconds for Undo (`useUndo`).
 
