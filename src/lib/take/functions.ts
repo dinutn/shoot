@@ -600,7 +600,7 @@ export const analyzePersona = createServerFn({ method: "POST" })
       {
         model: "grok-4.5",
         temperature: 0.1,
-        max_tokens: 1600,
+        max_tokens: 2000,
         messages: [
           {
             role: "system",
@@ -612,7 +612,7 @@ export const analyzePersona = createServerFn({ method: "POST" })
             content: [
               {
                 type: "text",
-                text: `${data.views.length ? data.views.map((view, index) => `Image ${index + 1} is ${view === "face" ? "a face photo" : `the ${view} view of the clothed body`}.`).join(" ") : `The first ${data.faceCount} image${data.faceCount === 1 ? " is a face photo" : "s are face photos"}. The rest are clothed body photos.`} ${data.note ? `Extra identity note: ${data.note}` : ""} Measure the body that is actually in the photographs. Do not use a standard fashion figure and do not beautify. Every size is divided by the head width. Front view sets chest, waist, hip, and thigh width. Upper view sets upper-arm width and chest. Lower view sets hip and thigh width. Side or back view sets glute depth. Measure inside loose clothes, not the garment's flare. Set sideMeasured true only if a side or back view was provided. Return JSON with keys refused, reason, face (shape, eyes, brows, nose, lips, skin, marks), hair (type, length, color, texture, style), body (type, build, proportions), stature (heightCm, weightKg, note), presentation, brief, imagePrompt, confidence (face, body, faceTips, bodyTips), form (upperArm, chest, waist, hip, glute, thigh, sideMeasured). imagePrompt must include these six sizes and must not include clothes, pose, or place.`,
+                text: `${data.views.length ? data.views.map((view, index) => `Image ${index + 1} is ${view === "face" ? "a face photo" : view === "body" ? "a clothed body photo with no view marked" : `the ${view} view of the clothed body`}.`).join(" ") : `The first ${data.faceCount} image${data.faceCount === 1 ? " is a face photo" : "s are face photos"}. The rest are clothed body photos.`} ${data.note ? `Extra identity note: ${data.note}` : ""} The body photos may be casual ones: seated, turned, cropped, or in loose clothes. Judge the real body from whatever they show together, allowing for the pose, the camera angle, the lens and the clothes. Always give body type, build and all six sizes, even when no straight view exists. In form.estimated list the names of the sizes that no photograph shows clearly. In photos add one entry for each body image: image (its number) and view (front, back, side, upper or lower; upper or lower only when just that half of the body shows). Measure the body that is actually in the photographs. Do not use a standard fashion figure and do not beautify. Every size is divided by the head width. Front view sets chest, waist, hip, and thigh width. Upper view sets upper-arm width and chest. Lower view sets hip and thigh width. Side or back view sets glute depth. Measure inside loose clothes, not the garment's flare. Set sideMeasured true only if a side or back view was provided. Return JSON with keys refused, reason, face (shape, eyes, brows, nose, lips, skin, marks), hair (type, length, color, texture, style), body (type, build, proportions), stature (heightCm, weightKg, note), presentation, brief, imagePrompt, confidence (face, body, faceTips, bodyTips), form (upperArm, chest, waist, hip, glute, thigh, sideMeasured, estimated), photos. imagePrompt must include these six sizes and must not include clothes, pose, or place.`,
               },
               ...data.images.map((url) => ({ type: "image_url" as const, image_url: { url } })),
             ],
@@ -673,7 +673,16 @@ export const analyzePersona = createServerFn({ method: "POST" })
               photoKey: "",
             },
           };
-      return { ok: true as const, analysis };
+      const views = data.images.map(() => "");
+      if (Array.isArray(record.photos))
+        for (const entry of record.photos) {
+          const item = (entry ?? {}) as { image?: unknown; view?: unknown };
+          const index = Math.round(Number(item.image)) - 1;
+          const view = typeof item.view === "string" ? item.view.trim().toLowerCase() : "";
+          if (index >= data.faceCount && index < views.length && bodyViewLabel(view)) views[index] = view;
+        }
+      /** What each image shows, in the order they were sent. Empty for faces and unknowns. */
+      return { ok: true as const, analysis, views };
     } catch (error) {
       return { ok: false as const, error: errorMessage(error, "Couldn’t read that person.") };
     }

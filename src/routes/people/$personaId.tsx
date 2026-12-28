@@ -7,6 +7,7 @@ import {
   FACE_LINES,
   faceKey,
   faceLine,
+  guessViews,
   measuredFace,
   measureFrame,
   setFaceLine,
@@ -15,10 +16,13 @@ import {
   type PhotoProblem,
 } from "@/lib/take/likeness";
 import { isSampleSpace } from "@/lib/take/space";
+import { PhotoPicker, type LinkPhoto } from "@/components/take/photo-picker";
+import { ViewSlots } from "@/components/take/view-slots";
 import { CropScreen } from "@/components/take/crop-image";
 import {
   Choice,
   ConfirmBox,
+  Sheet,
   Lightbox,
   lightboxButton,
   LinkField,
@@ -51,6 +55,11 @@ import {
   bodyViewLabel,
   coverBlobId,
   photoTips,
+  photoKey,
+  BODY_SIZES,
+  viewIsOpen,
+  viewsFor,
+  withViews,
   photosOf,
   pickBodyPhotos,
   stampConfidence,
@@ -116,6 +125,32 @@ function PersonaEditor({ personaId }: { personaId: string }) {
   const [readingGrok, setReadingGrok] = useState(false);
   const [linking, setLinking] = useState<PhotoKind | null>(null);
   const [reading, setReading] = useState(false);
+  /** The photos behind a link that had several, waiting to be chosen from. */
+  const [picking, setPicking] = useState<{
+    kind: PhotoKind;
+    photos: LinkPhoto[];
+    from: Map<string, string>;
+  } | null>(null);
+  const kind = item === "face" || item === "body" ? item : null;
+  const unsorted =
+    persona && kind
+      ? photosOf(persona, kind)
+          .filter((photo) => !photo.view && viewIsOpen(photo))
+          .map((photo) => photo.blobId)
+          .join()
+      : "";
+  useEffect(() => {
+    // Photos find their own place among the views. Visitors only look around, so not for them.
+    if (!kind || !unsorted || isSampleSpace()) return;
+    const find = () => useStudio.getState().personas.find((entry) => entry.id === personaId);
+    const now = find();
+    if (!now) return;
+    void guessViews(now, kind).then((views) => {
+      const latest = find();
+      if (latest && views.size)
+        void patchPersona(personaId, { photos: withViews(latest.photos, views) });
+    });
+  }, [kind, unsorted, personaId, patchPersona]);
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [item]);
@@ -149,6 +184,18 @@ function PersonaEditor({ personaId }: { personaId: string }) {
     }
   }
 
+  async function addView(kind: PhotoKind, view: string, file: File) {
+    setError("");
+    setNotice("");
+    try {
+      const blob = await fileToJpegBlob(file, 1600, 0.86);
+      const warning = await addPhotoBlobs(personaId, [{ blob, view }], kind);
+      if (warning) setNotice(warning);
+    } catch (err) {
+      setError(message(err));
+    }
+  }
+
   async function onLink(kind: PhotoKind) {
     const parts = links[kind]
       .split(/[\s,]+/)
@@ -166,9 +213,10 @@ function PersonaEditor({ personaId }: { personaId: string }) {
     setNotice("");
     const blobs: { blob: Blob; sourceUrl: string }[] = [];
     const problems: string[] = [];
+    let several = false;
     try {
       for (const part of parts) {
-        if (blobs.length >= room) break;
+        if (blobs.length >= 20) break;
         const target = instagramTarget(part);
         if (grokPostTarget(part)) {
           const result = await readGrokImagine({ data: { url: part } });
@@ -184,8 +232,9 @@ function PersonaEditor({ personaId }: { personaId: string }) {
             problems.push("That Grok Imagine link had no image.");
             continue;
           }
+          if (pictures.length > 1) several = true;
           for (const dataUrl of pictures) {
-            if (blobs.length >= room) break;
+            if (blobs.length >= 20) break;
             blobs.push({
               blob: await fileToJpegBlob(dataUrlToBlob(dataUrl), 1600, 0.86),
               sourceUrl: part,
@@ -213,8 +262,9 @@ function PersonaEditor({ personaId }: { personaId: string }) {
             problems.push(fetched.error);
             continue;
           }
+          if (fetched.images.length > 1) several = true;
           for (const imageUrl of fetched.images) {
-            if (blobs.length >= room) break;
+            if (blobs.length >= 20) break;
             const pulled = await pullImage({ data: { url: imageUrl } });
             if (!pulled.ok) {
               problems.push(pulled.error);
@@ -245,8 +295,17 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         setError(problems[0] ?? "Couldn’t read that link.");
         return;
       }
-      const warning = await addPhotoBlobs(personaId, blobs, kind);
       setLinks((current) => ({ ...current, [kind]: "" }));
+      if (several && blobs.length > 1) {
+        const photos = blobs.map((entry) => ({ key: crypto.randomUUID(), blob: entry.blob }));
+        setPicking({
+          kind,
+          photos,
+          from: new Map(photos.map((photo, index) => [photo.key, blobs[index]?.sourceUrl ?? ""])),
+        });
+        return;
+      }
+      const warning = await addPhotoBlobs(personaId, blobs, kind);
       const notes = [`Added ${blobs.length} ${kind} photo${blobs.length === 1 ? "" : "s"}.`];
       if (warning) notes.push(warning);
       if (problems.length) notes.push("Some links couldn’t be read.");
@@ -348,13 +407,17 @@ function PersonaEditor({ personaId }: { personaId: string }) {
       const ordered = [...facePick, ...bodies];
       const images: string[] = [];
       const views: string[] = [];
+      const sent: PersonaPhoto[] = [];
       let loadedFaces = 0;
       for (const photo of ordered) {
         const blob = await getBlob(photo.blobId);
         if (!blob) continue;
         images.push(await blobToDataUrl(await fileToJpegBlob(blob, 420, 0.52)));
+        sent.push(photo);
         views.push(
-          photo.kind === "face" ? "face" : bodyViewLabel(photo.view).toLowerCase() || "body",
+          photo.kind === "face"
+            ? "face"
+            : (!viewIsOpen(photo) && bodyViewLabel(photo.view).toLowerCase()) || "body",
         );
         if (photo.kind === "face") loadedFaces += 1;
       }
@@ -374,6 +437,11 @@ function PersonaEditor({ personaId }: { personaId: string }) {
       await patchPersona(personaId, {
         analysis: stampConfidence(result.analysis, { ...persona, name: trimmed }),
         name: trimmed,
+        photos: withViews(
+          useStudio.getState().personas.find((entry) => entry.id === personaId)?.photos ??
+            persona.photos,
+          new Map(sent.map((photo, index) => [photo.id, result.views[index] ?? ""])),
+        ),
       });
       let bodyFigureId = persona.bodyFigureId ?? null;
       const bodyPhotos = photosOf(persona, "body").slice(0, 5);
@@ -469,8 +537,8 @@ function PersonaEditor({ personaId }: { personaId: string }) {
               title={item === "face" ? "Face" : "Body type"}
               lede={
                 item === "face"
-                  ? "Every photo here is used in each shoot. Add front, three-quarter and both side views for the closest likeness. The main photo is the profile picture."
-                  : "Every photo here is used in each shoot. Add clothed, head-to-toe front, back and side views for the closest likeness."
+                  ? "Add any clear photos of them. Every one is used in each shoot. The main photo is the profile picture."
+                  : "Add any clothed photos, even casual ones. Every one is used in each shoot."
               }
               photos={item === "face" ? faces : bodies}
               coverId={item === "face" ? persona.coverPhotoId : null}
@@ -481,16 +549,14 @@ function PersonaEditor({ personaId }: { personaId: string }) {
               onFiles={(list) => void onFiles(item, list)}
               onSubmitLink={() => void onLink(item)}
               onCover={(photoId) => void setCover(personaId, photoId)}
-              onView={
-                item === "body"
-                  ? (photoId, view) =>
-                      void patchPersona(personaId, {
-                        photos: persona.photos.map((photo) =>
-                          photo.id === photoId ? { ...photo, view } : photo,
-                        ),
-                      })
-                  : undefined
+              onView={(photoId, view) =>
+                void patchPersona(personaId, {
+                  photos: persona.photos.map((photo) =>
+                    photo.id === photoId ? { ...photo, view, viewBy: "person" as const } : photo,
+                  ),
+                })
               }
+              onSlot={(view, file) => void addView(item, view, file)}
               onRemove={(photoId) => void removePhoto(personaId, photoId)}
               onReplace={(photoId, blob, cropped) =>
                 replacePhotoImage(personaId, photoId, blob, cropped)
@@ -499,7 +565,11 @@ function PersonaEditor({ personaId }: { personaId: string }) {
             />
           </div>
           <div className="mt-5 lg:mt-0">
-            {item === "face" ? <FaceMatch persona={persona} /> : null}
+            {item === "face" ? (
+              <FaceMatch persona={persona} />
+            ) : (
+              <BodyRead persona={persona} read={read} />
+            )}
             <Tips
               title={item === "face" ? "To get a closer face" : "To get a closer body"}
               tips={photoTips(persona)[item === "face" ? "faceTips" : "bodyTips"]}
@@ -515,6 +585,26 @@ function PersonaEditor({ personaId }: { personaId: string }) {
             </Button>
           </div>
         </div>
+        {picking ? (
+          <Sheet title="Choose photos" onClose={() => setPicking(null)}>
+            <PhotoPicker
+              photos={picking.photos}
+              room={PHOTO_LIMIT - photosOf(persona, picking.kind).length}
+              onAdd={async (photos) => {
+                try {
+                  await addPhotoBlobs(
+                    personaId,
+                    photos.map(({ key, blob }) => ({ blob, sourceUrl: picking.from.get(key) })),
+                    picking.kind,
+                  );
+                } catch (err) {
+                  setError(message(err));
+                }
+                setPicking(null);
+              }}
+            />
+          </Sheet>
+        ) : null}
       </>
     );
   }
@@ -801,6 +891,7 @@ function PhotoLane({
   onSubmitLink,
   onCover,
   onView,
+  onSlot,
   onRemove,
   onReplace,
   messages,
@@ -817,7 +908,8 @@ function PhotoLane({
   onFiles: (list: FileList | File[] | null) => void;
   onSubmitLink: () => void;
   onCover: (photoId: string) => void;
-  onView?: (photoId: string, view: string) => void;
+  onView: (photoId: string, view: string) => void;
+  onSlot: (view: string, file: File) => void;
   onRemove: (photoId: string) => void;
   onReplace: (photoId: string, blob: Blob, cropped: boolean) => Promise<void>;
   messages: React.ReactNode;
@@ -869,7 +961,7 @@ function PhotoLane({
           >
             {shown.map((photo, index) => {
               const main = kind === "face" && photo.id === coverId;
-              const view = bodyViewLabel(photo.view);
+              const view = viewsFor(kind).find((entry) => entry.id === photo.view)?.label;
               return (
                 <li key={photo.id} className="relative">
                   <button
@@ -919,7 +1011,7 @@ function PhotoLane({
                       {main ? "Main photo" : "Make main"}
                     </Choice>
                   ) : null}
-                  {editing && onView ? (
+                  {editing ? (
                     <label className="mt-1.5 block">
                       <span className="sr-only">What image {index + 1} shows</span>
                       <select
@@ -928,7 +1020,7 @@ function PhotoLane({
                         className="h-11 w-full rounded-sm border border-[#b8b8b8] bg-card px-2 text-base"
                       >
                         <option value="">Which view?</option>
-                        {BODY_VIEWS.map((entry) => (
+                        {viewsFor(kind).map((entry) => (
                           <option key={entry.id} value={entry.id}>
                             {entry.label}
                           </option>
@@ -985,6 +1077,12 @@ function PhotoLane({
             </p>
           </>
         ) : null}
+        <ViewSlots
+          kind={kind}
+          photos={shown}
+          onAdd={onSlot}
+          onOpen={(photoId) => setPreview(shown.findIndex((photo) => photo.id === photoId))}
+        />
       </div>
       {preview !== null && shown[preview] ? (
         <Lightbox
@@ -1134,17 +1232,6 @@ function FaceMatch({ persona }: { persona: Persona }) {
         : problem === "two"
           ? "Two people in it. Crop it to one."
           : "Looks like a different person from the main photo.";
-  const missing =
-    check && check.usable
-      ? !check.views.includes("front")
-        ? "Add one looking straight at the camera."
-        : check.views.length === 1
-          ? "Add one turned to each side."
-          : check.views.length === 2
-            ? `Add one turned ${check.views.includes("left") ? "right" : "left"}.`
-            : ""
-      : "";
-
   return (
     <section>
       <Label>Face match</Label>
@@ -1188,7 +1275,6 @@ function FaceMatch({ persona }: { persona: Persona }) {
                       : {check.views.map((view) => VIEW_WORDS[view]).join(", ")}.
                     </li>
                   ) : null}
-                  {missing ? <li>{missing}</li> : null}
                 </ul>
               ) : (
                 "They are checked when you sign in."
@@ -1228,16 +1314,61 @@ function numberOrNull(value: string): number | null {
   return Number.isFinite(number) ? Math.round(number) : null;
 }
 
+/** The body worked out from whatever photos there are, and how sure that is. */
+function BodyRead({ persona, read }: { persona: Persona; read: Analysis | null }) {
+  const bodies = photosOf(persona, "body");
+  const key = read?.confidence?.photoKey;
+  const stale = Boolean(key && key !== photoKey(persona));
+  const guessed = read?.body.form?.estimated ?? [];
+  const words = [read?.body.type, read?.body.build].filter(Boolean).join(", ");
+  return (
+    <section>
+      <Label>Body type</Label>
+      <Panel>
+        {read && words && bodies.length ? (
+          <>
+            <p className="text-lg font-bold leading-6 tracking-tight first-letter:uppercase">
+              {words}
+            </p>
+            {read.body.proportions ? (
+              <p className="mt-1 text-sm leading-5 text-ink-soft">{read.body.proportions}</p>
+            ) : null}
+            <p className="mt-2 text-[13px] leading-[18px] text-muted">
+              {guessed.length
+                ? `Estimated, because no photo shows it clearly: ${BODY_SIZES.filter((size) =>
+                    guessed.includes(size.id),
+                  )
+                    .map((size) => size.label.toLowerCase())
+                    .join(", ")}.`
+                : "Worked out from what these photos show."}
+            </p>
+            {stale ? (
+              <p className="mt-2 text-[13px] font-semibold leading-[18px]">
+                The photos have changed since. Check them again to include the new ones.
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <p className="text-lg font-bold leading-6 tracking-tight">Not worked out yet</p>
+            <p className="mt-1 text-[13px] leading-[18px] text-muted">
+              {bodies.length
+                ? "Press Check photos. It also happens by itself before their first shoot."
+                : "Add any clothed photo. It doesn’t have to be standing straight."}
+            </p>
+          </>
+        )}
+      </Panel>
+    </section>
+  );
+}
+
 function BodySizes({ form }: { form: BodyForm | null }) {
   if (!form) return null;
-  const rows = [
-    ["Upper arm", form.upperArm],
-    ["Chest", form.chest],
-    ["Waist", form.waist],
-    ["Hip", form.hip],
-    ["Glute", form.glute],
-    ["Thighs", form.thigh],
-  ] as const;
+  const rows = BODY_SIZES.map(
+    ({ id, label }) =>
+      [form.estimated.includes(id) ? `${label} (estimate)` : label, form[id]] as const,
+  );
   return (
     <dl className="mt-3 grid grid-cols-2 gap-2">
       {rows.map(([label, value]) => (

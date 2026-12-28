@@ -2,6 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { OverrideCard } from "@/components/take/override-card";
+import { PhotoPicker, type LinkPhoto } from "@/components/take/photo-picker";
 import { CropScreen } from "@/components/take/crop-image";
 import { LightPreview } from "@/components/take/light-preview";
 import { ArrowIcon, CrossIcon, MinusIcon, PlusIcon, TickIcon } from "@/components/take/icons";
@@ -64,6 +65,9 @@ import {
   bodySizeLine,
   slugName,
   stampConfidence,
+  viewIsOpen,
+  withViews,
+  type PersonaPhoto,
   nextVersion,
   versionName,
   type AspectId,
@@ -220,10 +224,18 @@ function PostStudio({ postId }: { postId: string }) {
   useEffect(() => () => window.clearTimeout(cropTimer.current), []);
   const referenceUndo = useUndo((id) => removeReference(postId, id));
   const frameUndo = useUndo((id) => removeFrame(postId, id));
-  const [link, setLink] = useState(post?.instagramUrl ?? "");
+  const [link, setLink] = useState("");
   const [overrideLinks, setOverrideLinks] = useState<Record<string, string>>({});
   const [linkingPart, setLinkingPart] = useState<string | null>(null);
   const [loadingLink, setLoadingLink] = useState(false);
+  /** Every photo on the last link with more than one, so more can be added later. */
+  const [stacked, setStacked] = useState<{
+    photos: LinkPhoto[];
+    coming: number;
+    url: string;
+    caption: string;
+    handle: string;
+  } | null>(null);
   const [takingNow, setTaking] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
@@ -310,6 +322,7 @@ function PostStudio({ postId }: { postId: string }) {
           url,
         );
         setLink("");
+        setAdding(false);
         return;
       }
       const result = await fetchInstagram({ data: { url } });
@@ -317,42 +330,78 @@ function PostStudio({ postId }: { postId: string }) {
         setError(result.error);
         return;
       }
-      const before =
-        useStudio.getState().posts.find((item) => item.id === postId)?.references.length ?? 0;
+      const pulledUp: LinkPhoto[] = [];
       let failed = 0;
-      for (const imageUrl of result.images) {
-        const pulled = await pullImage({ data: { url: imageUrl } });
-        if (!pulled.ok) {
-          failed += 1;
-          continue;
-        }
-        const blob = await fileToJpegBlob(dataUrlToBlob(pulled.dataUrl), 1280, 0.86);
-        await addReferenceBlob(postId, blob, "instagram", imageUrl);
+      const many = result.images.length > 1;
+      if (many) {
+        setLink("");
+        setStacked({
+          photos: [],
+          coming: result.images.length,
+          url,
+          caption: result.caption,
+          handle: result.handle,
+        });
+        setAdding(true);
       }
-      const after =
-        useStudio.getState().posts.find((item) => item.id === postId)?.references.length ?? before;
-      const added = after - before;
-      const current = useStudio.getState().posts.find((item) => item.id === postId);
-      await patchPost(postId, {
-        instagramUrl: url,
-        sourceCaption: result.caption || current?.sourceCaption || "",
-        caption: current?.caption || result.caption || "",
-        title:
-          current && !/^New (post|shoot)$/.test(current.title)
-            ? current.title
-            : result.handle || current?.title || "New shoot",
-      });
-      if (!added && !failed) setNotice("Those pictures are already here.");
-      else if (!added) setError("Those pictures wouldn’t download. Upload them instead.");
-      else if (failed) setNotice(`Added ${added}. ${failed} wouldn’t download.`);
-      else if (result.images.length === 1) {
+      for (const [index, imageUrl] of result.images.entries()) {
+        const pulled = await pullImage({ data: { url: imageUrl } }).catch(() => null);
+        if (pulled?.ok)
+          pulledUp.push({
+            key: imageUrl,
+            blob: await fileToJpegBlob(dataUrlToBlob(pulled.dataUrl), 1280, 0.86),
+          });
+        else failed += 1;
+        const photos = pulledUp.slice();
+        if (many)
+          setStacked((current) =>
+            current?.url === url
+              ? { ...current, photos, coming: result.images.length - index - 1 }
+              : current,
+          );
+      }
+      const only = pulledUp[0];
+      if (!only) {
+        setStacked((current) => (current?.url === url ? null : current));
+        setError("Those pictures wouldn’t download. Upload them instead.");
+      } else if (!many) {
+        await addFromLink([only], url, result.caption, result.handle);
+        setLink("");
+        setAdding(false);
         setNotice("Loaded 1 picture. If the link has more and they’re missing, upload them.");
-      } else setNotice(`Loaded ${added} pictures. Each ticked one makes its own photo.`);
+      } else if (failed)
+        setError(`${failed} wouldn’t download. Upload ${failed === 1 ? "it" : "them"} instead.`);
     } catch (err) {
       setError(message(err));
     } finally {
       setLoadingLink(false);
+      setStacked((current) => (current ? { ...current, coming: 0 } : current));
+    }
+  }
+
+  async function addFromLink(photos: LinkPhoto[], url: string, caption: string, handle: string) {
+    for (const photo of photos) await addReferenceBlob(postId, photo.blob, "instagram", photo.key);
+    const current = useStudio.getState().posts.find((item) => item.id === postId);
+    await patchPost(postId, {
+      instagramUrl: url,
+      sourceCaption: caption || current?.sourceCaption || "",
+      caption: current?.caption || caption || "",
+      title:
+        current && !/^New (post|shoot)$/.test(current.title)
+          ? current.title
+          : handle || current?.title || "New shoot",
+    });
+  }
+
+  async function addStacked(photos: LinkPhoto[]) {
+    if (!stacked) return;
+    setError("");
+    try {
+      await addFromLink(photos, stacked.url, stacked.caption, stacked.handle);
       setAdding(false);
+      setNotice("");
+    } catch (err) {
+      setError(message(err));
     }
   }
 
@@ -723,13 +772,17 @@ function PostStudio({ postId }: { postId: string }) {
     const ordered = [...facePick, ...pickBodyPhotos(bodies, PHOTO_LIMIT)];
     const images: string[] = [];
     const views: string[] = [];
+    const sent: PersonaPhoto[] = [];
     let loadedFaces = 0;
     for (const photo of ordered) {
       const blob = await getBlob(photo.blobId);
       if (!blob) continue;
       images.push(await blobToDataUrl(await fileToJpegBlob(blob, 420, 0.52)));
+      sent.push(photo);
       views.push(
-        photo.kind === "face" ? "face" : bodyViewLabel(photo.view).toLowerCase() || "body",
+        photo.kind === "face"
+          ? "face"
+          : (!viewIsOpen(photo) && bodyViewLabel(photo.view).toLowerCase()) || "body",
       );
       if (photo.kind === "face") loadedFaces += 1;
     }
@@ -747,7 +800,14 @@ function PostStudio({ postId }: { postId: string }) {
       setError(result.error);
       return false;
     }
-    await patchPersona(person.id, { analysis: stampConfidence(result.analysis, person) });
+    await patchPersona(person.id, {
+      analysis: stampConfidence(result.analysis, person),
+      photos: withViews(
+        useStudio.getState().personas.find((item) => item.id === person.id)?.photos ??
+          person.photos,
+        new Map(sent.map((photo, index) => [photo.id, result.views[index] ?? ""])),
+      ),
+    });
     return true;
   }
 
@@ -2077,8 +2137,26 @@ function PostStudio({ postId }: { postId: string }) {
       </div>
 
       {adding ? (
-        <Sheet title="Add more images" onClose={() => setAdding(false)}>
+        <Sheet
+          title={references.length ? "Add more images" : "Choose photos"}
+          onClose={() => setAdding(false)}
+        >
           {linkField}
+          {error ? (
+            <p role="alert" className="mt-2 px-1 text-sm font-semibold leading-5 text-danger">
+              {error}
+            </p>
+          ) : null}
+          {stacked ? (
+            <PhotoPicker
+              key={stacked.url}
+              photos={stacked.photos}
+              coming={stacked.coming}
+              added={references.map((item) => item.remoteUrl ?? "")}
+              room={Math.max(0, 20 - references.length)}
+              onAdd={addStacked}
+            />
+          ) : null}
         </Sheet>
       ) : null}
       {preview !== null && references[preview] && cropping ? (

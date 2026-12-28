@@ -32,6 +32,8 @@ export type BodyForm = {
   glute: number;
   thigh: number;
   sideMeasured: boolean;
+  /** Sizes no photo showed clearly, so they are a judgement and not a reading. */
+  estimated: string[];
 };
 
 function ratio(value: unknown, min: number, max: number): number | null {
@@ -47,6 +49,15 @@ function firstRatio(raw: Record<string, unknown>, keys: string[], min: number, m
   }
   return null;
 }
+
+export const BODY_SIZES = [
+  { id: "upperArm", label: "Upper arm" },
+  { id: "chest", label: "Chest" },
+  { id: "waist", label: "Waist" },
+  { id: "hip", label: "Hip" },
+  { id: "glute", label: "Glute" },
+  { id: "thigh", label: "Thighs" },
+] as const;
 
 export function readBodyForm(value: unknown): BodyForm | null {
   if (!value || typeof value !== "object") return null;
@@ -66,12 +77,21 @@ export function readBodyForm(value: unknown): BodyForm | null {
     glute,
     thigh,
     sideMeasured: raw.sideMeasured === true,
+    estimated: Array.isArray(raw.estimated)
+      ? BODY_SIZES.map((size) => size.id).filter((id) => (raw.estimated as unknown[]).includes(id))
+      : [],
   };
 }
 
 export function bodySizeLine(form: BodyForm | null | undefined): string {
   if (!form) return "";
-  return `Persona body sizes measured from the body photographs, in head widths. Use these exact sizes. Do not slim or enlarge them: upper arm ${form.upperArm}, chest ${form.chest}, waist ${form.waist}, hip ${form.hip}, glute ${form.glute}, thighs ${form.thigh}.`;
+  return `Persona body sizes measured from the body photographs, in head widths. Use these exact sizes. Do not slim or enlarge them: upper arm ${form.upperArm}, chest ${form.chest}, waist ${form.waist}, hip ${form.hip}, glute ${form.glute}, thighs ${form.thigh}.${
+    form.estimated.length
+      ? ` These sizes are estimates, so follow the body photographs where they show more: ${BODY_SIZES.filter((size) => form.estimated.includes(size.id))
+          .map((size) => size.label.toLowerCase())
+          .join(", ")}.`
+      : ""
+  }`;
 }
 
 export type BodyReading = {
@@ -190,6 +210,8 @@ export type PersonaPhoto = {
   kind: PhotoKind;
   sourceUrl?: string;
   view?: string;
+  /** Who set `view`. The app may correct its own guess, never the person’s choice. */
+  viewBy?: "app" | "person";
   /** Cropped by hand, so it is sent whole. Other face photos lose their edges first. */
   cropped?: boolean;
 };
@@ -201,6 +223,31 @@ export const BODY_VIEWS = [
   { id: "upper", label: "Upper", words: ["upper", "torso", "chest", "waist up", "bust"] },
   { id: "lower", label: "Lower", words: ["lower", "hips", "legs", "waist down", "thigh"] },
 ] as const;
+
+export const FACE_VIEWS = [
+  { id: "front", label: "Front" },
+  { id: "threequarter", label: "Three-quarter" },
+  { id: "left", label: "Facing left" },
+  { id: "right", label: "Facing right" },
+] as const;
+
+export function viewsFor(kind: PhotoKind): readonly { id: string; label: string }[] {
+  return kind === "face" ? FACE_VIEWS : BODY_VIEWS;
+}
+
+/** The app may set this photo's view: nobody chose one. Views from before `viewBy` were chosen. */
+export function viewIsOpen(photo: PersonaPhoto): boolean {
+  return photo.viewBy === "app" || (!photo.view && photo.viewBy !== "person");
+}
+
+export function withViews(photos: PersonaPhoto[], views: Map<string, string>): PersonaPhoto[] {
+  return photos.map((photo) => {
+    const view = views.get(photo.id);
+    if (!view || !viewIsOpen(photo) || photo.view === view) return photo;
+    if (!viewsFor(photoKind(photo)).some((item) => item.id === view)) return photo;
+    return { ...photo, view, viewBy: "app" as const };
+  });
+}
 
 export function bodyViewLabel(id: string | undefined): string {
   if (!id) return "";

@@ -6,12 +6,17 @@ import {
   chosenPersonaIds,
   photosOf,
   type FaceMatch,
+  viewIsOpen,
   type Persona,
+  type PhotoKind,
   type Post,
 } from "@/lib/take/types";
 
 /** SFace's published line between the same person and someone else. */
 const SAME_PERSON = 0.363;
+/** Nose offset from the middle of the eyes, in eye distances. */
+const FRONT = 0.15;
+const PROFILE = 0.7;
 /** Smaller faces than this don't hold enough detail to compare. */
 const SMALLEST = 48;
 const WAIT = 45_000;
@@ -127,7 +132,7 @@ export async function checkFaces(persona: Persona): Promise<FaceCheck> {
       for (const item of rest) problems.set(item.id, "other");
       const views = new Set(
         same.map(({ face }) =>
-          face.turn < -0.15 ? ("left" as const) : face.turn > 0.15 ? ("right" as const) : "front",
+          face.turn < -FRONT ? ("left" as const) : face.turn > FRONT ? ("right" as const) : "front",
         ),
       );
       return {
@@ -137,6 +142,34 @@ export async function checkFaces(persona: Persona): Promise<FaceCheck> {
       };
     })(),
   );
+}
+
+/**
+ * Which way the person faces in photos nobody has marked. For a body this is
+ * only a first guess from the face; Check photos reads the body itself.
+ */
+export async function guessViews(persona: Persona, kind: PhotoKind): Promise<Map<string, string>> {
+  const views = new Map<string, string>();
+  try {
+    await soon(
+      (async () => {
+        for (const photo of photosOf(persona, kind)) {
+          if (photo.view || !viewIsOpen(photo)) continue;
+          const face = (await facesIn(photo.blobId))[0];
+          if (!face) continue;
+          const turn = Math.abs(face.turn);
+          if (turn < FRONT) views.set(photo.id, "front");
+          else if (kind === "body") {
+            if (turn > PROFILE) views.set(photo.id, "side");
+          } else
+            views.set(photo.id, turn < PROFILE ? "threequarter" : face.turn < 0 ? "left" : "right");
+        }
+      })(),
+    );
+  } catch (error) {
+    console.warn("[likeness]", error);
+  }
+  return views;
 }
 
 /**

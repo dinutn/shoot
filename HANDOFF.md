@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v88**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v89**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -33,6 +33,15 @@ The face score is measured, never estimated from how many photos there are. Do n
 - After each photo, `measureFrame` stores `match` on the frame. If the first photos of a run are below the line, the run stops and asks before the rest are made.
 - If the checker can't load, shooting carries on without a score.
 - The line (75, 80 or 85) is set on a model's Face page and applies to all models.
+
+The app is meant to be sold later. Both face models allow commercial use. Do not swap in InsightFace models: theirs are for non-commercial use unless licensed.
+
+## Adding photos
+
+- A link with several photos opens a sheet to pick from ([src/components/take/photo-picker.tsx](src/components/take/photo-picker.tsx)), for references and for a model's photos. Nothing is added until it is picked. The link field empties once the link is read.
+- Any face or body photo is accepted. The views (front, side and so on) are optional, folded away under "Get the closest likeness" ([src/components/take/view-slots.tsx](src/components/take/view-slots.tsx)). Never make them required.
+- `photo.view` is what a photo shows and `viewBy` is who said so. The app sorts new photos by the face (`guessViews`), and Check photos corrects body views. A view the person chose is never changed.
+- Check photos works out the body from casual photos too. Sizes no photo shows clearly are listed in `form.estimated` and shown as estimates.
 
 ## Sign-in and daily limits
 

@@ -7,7 +7,7 @@ import { fileToJpegBlob } from "@/lib/take/images";
 import { seedSample } from "@/lib/take/sample";
 import { isSampleSpace } from "@/lib/take/space";
 import type { Frame, GrokSource, Persona, PersonaCostume, PhotoKind, Post, ReferenceImage, ScenePartId } from "@/lib/take/types";
-import { BODY_VIEWS, MAX_OVERRIDE_IMAGES, PHOTO_LIMIT, emptyCostume, emptyOverrides, normalizeCostumes, normalizeDefaults, normalizeLight, normalizeOverrides, normalizeRatio, normalizeVoices, photoKind, readBodyForm, shotPictureCount } from "@/lib/take/types";
+import { viewsFor, MAX_OVERRIDE_IMAGES, PHOTO_LIMIT, emptyCostume, emptyOverrides, normalizeCostumes, normalizeDefaults, normalizeLight, normalizeOverrides, normalizeRatio, normalizeVoices, photoKind, readBodyForm, shotPictureCount } from "@/lib/take/types";
 
 type Studio = {
   ready: boolean;
@@ -20,7 +20,7 @@ type Studio = {
   addPhotos: (id: string, files: File[], kind: PhotoKind) => Promise<string | null>;
   addPhotoBlobs: (
     id: string,
-    items: { blob: Blob; sourceUrl?: string }[],
+    items: { blob: Blob; sourceUrl?: string; view?: string }[],
     kind: PhotoKind,
   ) => Promise<string | null>;
   removePhoto: (personaId: string, photoId: string) => Promise<void>;
@@ -704,7 +704,7 @@ export function useDesk(open: boolean) {
 function normalizePersona(persona: Persona): Persona {
   const photos = (persona.photos ?? []).map((photo) => {
     const stored = photo.view || (photo as { pose?: string }).pose || "";
-    const view = BODY_VIEWS.some((item) => item.id === stored) ? stored : "";
+    const view = viewsFor(photoKind(photo)).some((item) => item.id === stored) ? stored : "";
     const next = { ...photo, kind: photoKind(photo), view: view || undefined };
     delete (next as { pose?: string }).pose;
     return next;
@@ -807,7 +807,7 @@ async function commitPhotos(
   set: (partial: { personas: Persona[] }) => void,
   id: string,
   kind: PhotoKind,
-  items: { blob: Blob; sourceUrl?: string }[],
+  items: { blob: Blob; sourceUrl?: string; view?: string }[],
   extra: { overflow: boolean; skipped: number },
 ): Promise<string | null> {
   if (!items.length) throw new Error("Couldn’t read those photos. Use a JPEG, PNG, or a photo link.");
@@ -819,6 +819,10 @@ async function commitPhotos(
     await db.putBlob(blobId, item.blob);
     const photo: Persona["photos"][number] = { id: crypto.randomUUID(), blobId, kind };
     if (item.sourceUrl) photo.sourceUrl = item.sourceUrl;
+    if (item.view) {
+      photo.view = item.view;
+      photo.viewBy = "person";
+    }
     made.push(photo);
   }
   const next: Persona = {
