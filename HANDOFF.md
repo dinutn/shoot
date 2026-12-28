@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v89**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v90**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -42,6 +42,15 @@ The app is meant to be sold later. Both face models allow commercial use. Do not
 - Any face or body photo is accepted. The views (front, side and so on) are optional, folded away under "Get the closest likeness" ([src/components/take/view-slots.tsx](src/components/take/view-slots.tsx)). Never make them required.
 - `photo.view` is what a photo shows and `viewBy` is who said so. The app sorts new photos by the face (`guessViews`), and Check photos corrects body views. A view the person chose is never changed.
 - Check photos works out the body from casual photos too. Sizes no photo shows clearly are listed in `form.estimated` and shown as estimates.
+
+## Export and import
+
+Files stay on the device and belong to one login, so [src/lib/take/transfer.ts](src/lib/take/transfer.ts) moves models, shoots and videos between logins and devices as one `.studio` file. The screens are in [src/components/take/transfer.tsx](src/components/take/transfer.tsx), opened from Account, Models, Shoots, a model and a shoot.
+
+- Stored files are found by key name: any key ending in `blobId`, `thumbId` or `bodyFigureId`. Name a new one that way and it travels by itself.
+- A shoot always takes its models with it. Photos still being made are left out.
+- Import never changes what is already there. Something this login already has comes in only if ticked, as a copy.
+- The file is not encrypted, and holds no sign-in, key or credits.
 
 ## Sign-in and daily limits
 

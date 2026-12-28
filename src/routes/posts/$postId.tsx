@@ -2,6 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { OverrideCard } from "@/components/take/override-card";
+import { ExportSheet } from "@/components/take/transfer";
 import { PhotoPicker, type LinkPhoto } from "@/components/take/photo-picker";
 import { CropScreen } from "@/components/take/crop-image";
 import { LightPreview } from "@/components/take/light-preview";
@@ -241,6 +242,7 @@ function PostStudio({ postId }: { postId: string }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [stack, setStack] = useState(() =>
     Math.max(
       0,
@@ -1315,6 +1317,7 @@ function PostStudio({ postId }: { postId: string }) {
   const undoBar = (
     <>
       {undoToast}
+      {exporting ? <ExportSheet only={postId} onClose={() => setExporting(false)} /> : null}
       {question ? (
         <ConfirmBox
           calm
@@ -1497,13 +1500,14 @@ function PostStudio({ postId }: { postId: string }) {
                     {kept.length ? "Continue to Post" : "Tick a photo to continue"}
                     {kept.length ? <ArrowIcon /> : null}
                   </Button>
-                  <Button
-                    variant="danger"
-                    className="justify-self-center"
-                    onClick={() => setConfirmDelete(true)}
-                  >
-                    Delete shoot
-                  </Button>
+                  <div className="flex justify-center gap-4">
+                    <Button variant="ghost" onClick={() => setExporting(true)}>
+                      Export shoot
+                    </Button>
+                    <Button variant="danger" onClick={() => setConfirmDelete(true)}>
+                      Delete shoot
+                    </Button>
+                  </div>
                 </div>
               </div>
             </>
@@ -2098,7 +2102,12 @@ function PostStudio({ postId }: { postId: string }) {
         </section>
       </div>
 
-      <div className="mt-6 text-center">
+      <div className="mt-6 flex justify-center gap-4">
+        {references.length || readyFrames.length ? (
+          <Button variant="ghost" onClick={() => setExporting(true)}>
+            Export shoot
+          </Button>
+        ) : null}
         <Button variant="danger" onClick={() => setConfirmDelete(true)}>
           Delete shoot
         </Button>

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { ArrowIcon, PlusIcon } from "@/components/take/icons";
 import { Sheet } from "@/components/take/parts";
+import { ImportSheet } from "@/components/take/transfer";
 import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextField } from "@/components/ui/field";
@@ -30,6 +31,7 @@ function PeoplePage() {
   const posts = useStudio((state) => state.posts);
   const createPersona = useStudio((state) => state.createPersona);
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -56,7 +58,10 @@ function PeoplePage() {
         title="People, made reusable."
         lede="Save someone once, then use them in any shoot."
       />
-      <div className="mb-5 flex justify-end">
+      <div className="mb-5 flex justify-end gap-2.5">
+        <Button variant="secondary" onClick={() => setImporting(true)}>
+          Import
+        </Button>
         <Button onClick={() => setAdding(true)}>
           <PlusIcon />
           Add model
@@ -106,6 +111,7 @@ function PeoplePage() {
           );
         })}
       </ul>
+      {importing ? <ImportSheet onClose={() => setImporting(false)} /> : null}
       {adding ? (
         <Sheet
           title="New model"

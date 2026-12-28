@@ -244,5 +244,5 @@ export function downloadBlob(blob: Blob, filename: string) {
   link.href = url;
   link.download = filename;
   link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

@@ -17,6 +17,7 @@ import {
 } from "@/lib/take/likeness";
 import { isSampleSpace } from "@/lib/take/space";
 import { PhotoPicker, type LinkPhoto } from "@/components/take/photo-picker";
+import { ExportSheet } from "@/components/take/transfer";
 import { ViewSlots } from "@/components/take/view-slots";
 import { CropScreen } from "@/components/take/crop-image";
 import {
@@ -157,6 +158,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   if (!persona) return <p className="text-sm text-muted">This model isn’t on this device.</p>;
 
@@ -809,6 +811,9 @@ function PersonaEditor({ personaId }: { personaId: string }) {
             Use in a shoot
             <ArrowIcon />
           </Button>
+          <Button full variant="secondary" onClick={() => setExporting(true)}>
+            Export model
+          </Button>
           <Button
             variant="danger"
             className="justify-self-center"
@@ -818,6 +823,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
           </Button>
         </div>
       </div>
+      {exporting ? <ExportSheet only={personaId} onClose={() => setExporting(false)} /> : null}
       {confirmDelete ? (
         <ConfirmBox
           title={`Delete ${persona.name}?`}

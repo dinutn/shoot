@@ -4,6 +4,7 @@ import { useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { TrashIcon } from "@/components/take/icons";
 import { ConfirmBox } from "@/components/take/parts";
+import { ImportSheet } from "@/components/take/transfer";
 import { BackLink, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { useStudio } from "@/lib/take/store";
@@ -20,6 +21,7 @@ function PostsPage() {
   const patchPost = useStudio((state) => state.patchPost);
   const removePost = useStudio((state) => state.removePost);
   const [busy, setBusy] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
 
   async function start() {
@@ -39,9 +41,15 @@ function PostsPage() {
         title="Your shoots."
         lede="Open one to carry on. Everything stays on this device."
       />
-      <Button onClick={() => void start()} disabled={busy}>
-        {busy ? "Starting" : "New shoot"}
-      </Button>
+      <div className="flex gap-2.5">
+        <Button onClick={() => void start()} disabled={busy}>
+          {busy ? "Starting" : "New shoot"}
+        </Button>
+        <Button variant="secondary" onClick={() => setImporting(true)}>
+          Import
+        </Button>
+      </div>
+      {importing ? <ImportSheet onClose={() => setImporting(false)} /> : null}
       {!ready ? <p className="mt-6 text-sm text-muted">Opening your desk…</p> : null}
       {ready && posts.length === 0 ? (
         <p className="mt-6 max-w-md text-sm leading-relaxed text-muted">

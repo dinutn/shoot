@@ -52,6 +52,8 @@ type Studio = {
   ) => Promise<void>;
   removeGrokSource: (personaId: string, sourceId: string) => Promise<void>;
   createPost: () => Promise<string>;
+  /** Save whole models and shoots that came from an exported file. */
+  addImported: (personas: Persona[], posts: Post[]) => Promise<void>;
   patchPost: (id: string, patch: Partial<Omit<Post, "id" | "createdAt" | "references" | "frames">>) => Promise<void>;
   removePost: (id: string) => Promise<void>;
   addReferenceBlob: (
@@ -409,6 +411,18 @@ export const useStudio = create<Studio>((set, get) => ({
       await db.putPost(post);
       set({ posts: sortByRecent([post, ...get().posts]) });
       return post.id;
+    }),
+
+  addImported: (personas, posts) =>
+    enqueue(async () => {
+      const people = personas.map(normalizePersona);
+      const shoots = posts.map(normalizePost);
+      for (const persona of people) await db.putPersona(persona);
+      for (const post of shoots) await db.putPost(post);
+      set({
+        personas: sortByRecent([...people, ...get().personas]),
+        posts: sortByRecent([...shoots, ...get().posts]),
+      });
     }),
 
   patchPost: (id, patch) =>

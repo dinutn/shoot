@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Sheet } from "@/components/take/parts";
+import { ExportSheet, ImportSheet } from "@/components/take/transfer";
 import { Button } from "@/components/ui/button";
 import { authEnabled, signOut } from "@/lib/auth/client";
 import { hasGateSessionMarker } from "@/lib/auth/gate-session-marker";
@@ -82,9 +83,12 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
   const usage = useUsage((state) => state.usage);
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
+  const [moving, setMoving] = useState<"" | "out" | "in">("");
   useEffect(() => {
     void refreshUsage();
   }, []);
+  if (moving === "out") return <ExportSheet onClose={onClose} />;
+  if (moving === "in") return <ImportSheet onClose={onClose} />;
   return (
     <Sheet title="Account" onClose={onClose}>
       <div className="grid gap-4 px-1">
@@ -108,6 +112,20 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
                   })
                 : "The balance isn’t available from this key yet."}
           </p>
+        </div>
+        <div className="grid gap-2">
+          <p className="text-sm font-semibold">Move to another login</p>
+          <p className="text-sm text-ink-soft">
+            Export models and shoots to a file, then import it in the other login.
+          </p>
+          <div className="mt-1 grid grid-cols-2 gap-2.5">
+            <Button variant="secondary" onClick={() => setMoving("out")}>
+              Export
+            </Button>
+            <Button variant="secondary" onClick={() => setMoving("in")}>
+              Import
+            </Button>
+          </div>
         </div>
         {/* Opened from Grok, the next request signs the person straight back in. */}
         {authEnabled && !hasGateSessionMarker() ? (
