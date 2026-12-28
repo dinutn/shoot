@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v83**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v84**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -97,8 +97,8 @@ When a costume, place, or pose override is on, it replaces only that variable. T
 
 ## Hard limits
 
-- Still generation accepts **5** images. Order them so the required ones fit: reference, one face each, one body each, then costume and override pictures. Extra body views, extra face angles, and persona defaults fill only leftover slots. Two people plus two costume pictures can crowd out a body view. The prompt still carries the body sizes.
-- Video Act accepts **4** reference images. Order: second person’s cropped face, environment, costumes, then one body if a slot remains. The start frame is the first person’s cropped face.
+- Still generation accepts **5** images. Every face photo of a person goes on one sheet, and every body photo on another (`viewSheet` in `images.ts`), so no angle is dropped. Order: reference, one face sheet each, one body sheet each, then costume and override pictures. A larger copy of the main face and persona defaults fill leftover slots. Two people plus two costume pictures can still crowd out a body sheet.
+- A clip takes up to **7** reference images here. Order: face sheets, environment, costumes, body sheets, then persona defaults. If the model refuses, it is tried with the first 4, then with none. The start frame is the first person’s cropped main face.
 - Override pictures on a post are capped at **2**, including costume pictures (`MAX_OVERRIDE_IMAGES`).
 - Adding a costume or override picture turns that switch on.
 - Clips on the video page are capped at 12. Gallery is the archive.
@@ -108,13 +108,13 @@ When a costume, place, or pose override is on, it replaces only that variable. T
 `runTake` in the post route builds one payload per selected reference frame.
 
 - Uncovered main reference, so expression and the face box can be read. The server covers the face before `editPhotograph`.
-- One persona face, plus more angles only if slots remain.
-- Body views ranked against the camera and framing. Sizes are head-width ratios: upper arm, chest, waist, hip, glute, thighs. They are measured on Read and stored on `analysis.body.form`.
+- One sheet with every face photo. The photos count equally. "Main" is only the profile picture, the first tile, and the start frame of a clip.
+- One sheet with every body photo, with its views named in order. Sizes are head-width ratios: upper arm, chest, waist, hip, glute, thighs. They are measured on Read, from every photo, and stored on `analysis.body.form`.
 - Enabled costume note and picture, person covered.
 - Enabled override notes and pictures, person covered.
 - Enabled persona defaults (hairstyle, jewellery, marks, makeup, and anything named). Text always goes in the prompt. Pictures only if a slot remains.
 
-- More from this scene uses only the selected photograph. It does not send the face, the body, the costume, or any other reference. The new photos keep that person, those clothes, and that place, and vary the pose, expression, and camera angle.
+- More from this scene takes the clothes, place, and light only from the selected photograph. It also sends the face and body sheets, for identity only, because a new angle shows sides the selected photograph does not.
 
 Look switches (realistic, amateur, bio, photo) and the light switch are prompt text. They must not change who the person is, and they must not silently cancel an override.
 

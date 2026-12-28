@@ -583,7 +583,7 @@ export const analyzePersona = createServerFn({ method: "POST" })
     if (!input || typeof input !== "object") throw new Error("Add a photo first.");
     const record = input as { images?: unknown; faceCount?: unknown; note?: unknown; views?: unknown };
     if (!Array.isArray(record.images) || !record.images.length) throw new Error("Add a photo first.");
-    const images = record.images.filter((item): item is string => typeof item === "string").slice(0, 8).map((item) => assertDataUrl(item, "A persona photo"));
+    const images = record.images.filter((item): item is string => typeof item === "string").slice(0, 12).map((item) => assertDataUrl(item, "A persona photo"));
     const faceCount = typeof record.faceCount === "number" ? Math.max(0, Math.min(images.length, Math.round(record.faceCount))) : 0;
     const note = typeof record.note === "string" ? record.note.trim().slice(0, 700) : "";
     const views = Array.isArray(record.views)
@@ -793,12 +793,26 @@ function readDefaults(value: unknown): { name: string; note: string; dataUrl: st
   return items;
 }
 
+/** Every photo of one kind on one picture, with its views in reading order. */
+type ViewSheet = { dataUrl: string; count: number; views: string[] };
+
+function readSheet(value: unknown): ViewSheet | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as { dataUrl?: unknown; count?: unknown; views?: unknown };
+  if (typeof raw.dataUrl !== "string" || !raw.dataUrl.trim()) return null;
+  const count = Math.max(1, Math.min(6, Math.round(Number(raw.count)) || 1));
+  const views = Array.isArray(raw.views)
+    ? raw.views.filter((item): item is string => typeof item === "string").map((item) => item.slice(0, 20)).slice(0, count)
+    : [];
+  return { dataUrl: assertDataUrl(raw.dataUrl, "The photo sheet"), count, views };
+}
+
 function readPeople(
   record: Record<string, unknown>,
   fallbackFaces: string[],
   fallbackBody: string,
   fallbackPrompt: string,
-): { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] {
+): { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] {
   if (!Array.isArray(record.people)) {
     return [
       {
@@ -807,13 +821,15 @@ function readPeople(
         faceDataUrls: fallbackFaces.slice(0, 3),
         bodyDataUrl: fallbackBody,
         bodyRefs: fallbackBody ? [{ dataUrl: fallbackBody, view: "" }] : [],
+        faceSheet: null,
+        bodySheet: null,
         costumeNote: "",
         costumeDataUrl: "",
         defaults: [],
       },
     ];
   }
-  const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] = [];
+  const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] = [];
   for (const item of record.people.slice(0, 2)) {
     if (!item || typeof item !== "object") continue;
     const raw = item as Record<string, unknown>;
@@ -842,7 +858,7 @@ function readPeople(
     const costumeDataUrl = typeof costumeRaw === "string" && costumeRaw.trim() ? assertDataUrl(costumeRaw, "A costume picture") : "";
     const defaults = readDefaults(raw.defaults);
     if (!faces.length && !body) continue;
-    people.push({ name, imagePrompt, faceDataUrls: faces, bodyDataUrl: body, bodyRefs: refs, costumeNote, costumeDataUrl, defaults });
+    people.push({ name, imagePrompt, faceDataUrls: faces, bodyDataUrl: body, bodyRefs: refs, faceSheet: readSheet(raw.faceSheet), bodySheet: readSheet(raw.bodySheet), costumeNote, costumeDataUrl, defaults });
   }
   return people;
 }
@@ -909,9 +925,9 @@ function asFaceBox(value: unknown): { x: number; y: number; w: number; h: number
 const GUARDRAIL = [
   "Checklist. Run this before rendering. Do not render a photograph that fails any rule.",
   "Rule 1. Never use the persona photos for pose, environment, or costume. Pose, environment, and costume come only from the main reference.",
-  "Rule 2. Never use the reference image face. The face comes only from the persona.",
+  "Rule 2. Never use the reference image face. The face comes only from the persona, and agrees with every face photograph given of them, not just one.",
   "Rule 3. Never swap the face in the image. Do not paste a face onto the reference. Make a new photograph of the persona in the reference costume, pose, and place.",
-  "Rule 4. Never use the reference image body. Build, shoulders, arms, and proportions come only from the persona body photo.",
+  "Rule 4. Never use the reference image body. Build, shoulders, arms, and proportions come only from the persona body photographs, all views together.",
   "Rule 5. Never use a face or a body from an override picture. A costume picture is clothing only. An environment picture is the place only. Do not reconstruct the person who was in that picture.",
 ].join(" ");
 
@@ -1115,6 +1131,33 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
     const label = bodyViewLabel(view) || "unmarked";
     return `Image {slot} is the ${label} view of ${name}'s body. Match this photograph for upper-arm width, chest, waist, hip, glute, and thighs. Do not slim or enlarge those sizes. Do not copy the clothes or the pose. Do not use a body from the main reference or a costume picture.`;
   }
+  /** One slot that carries every face photo of this person. */
+  function addFace(person: (typeof people)[number]) {
+    const sheet = person.faceSheet;
+    if (sheet && sheet.count > 1) {
+      return add(
+        sheet.dataUrl,
+        `Image {slot} is a sheet of ${sheet.count} photographs of the same person, ${person.name}, from different angles. Study all ${sheet.count} together and count them equally. Build ${person.name}'s face so it agrees with every one of them. For the head angle in this photograph, follow the photographs on the sheet that are closest to that angle, and use the others to check the nose, jaw, cheekbones, ears, and hairline. Identity only. Ignore the clothes, light, backgrounds, and expressions on the sheet. Never show the sheet, a grid, or the same person twice.`,
+      );
+    }
+    const face = person.faceDataUrls[0];
+    return face
+      ? add(face, `Image {slot} is the only face photograph of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`)
+      : false;
+  }
+  /** One slot that carries every body photo of this person. */
+  function addBody(person: (typeof people)[number]) {
+    const sheet = person.bodySheet;
+    if (sheet && sheet.count > 1) {
+      const views = sheet.views.map((view) => (bodyViewLabel(view) || "unmarked").toLowerCase());
+      return add(
+        sheet.dataUrl,
+        `Image {slot} is a sheet of ${sheet.count} photographs of ${person.name}'s body${views.length ? `, in reading order: ${views.join(", ")}` : ""}. Study all of them together. Match upper-arm width, chest, waist, hip, glute, and thighs to every view, and follow the view closest to the camera angle in this photograph. Do not slim or enlarge those sizes. Do not copy the clothes or the poses. Never show the sheet or a grid. Do not use a body from the main reference or a costume picture.`,
+      );
+    }
+    const body = rankedBodies(person)[0];
+    return body ? add(body.dataUrl, bodyLine(person.name, body.view)) : false;
+  }
   const costumeOn = people.some((person) => person.costumeNote || person.costumeDataUrl);
   const replaced = new Set(data.overrides.map((item) => item.id));
   const checklist = [
@@ -1132,16 +1175,19 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
     replaced.has("camera") || replaced.has("framing")
       ? "Camera angle and framing follow their overrides. Otherwise they follow the main reference."
       : "Camera angle and framing come from the main reference.",
-    "Rule 2. Never use the reference image face. The face comes only from the persona.",
+    "Rule 2. Never use the reference image face. The face comes only from the persona, and agrees with every face photograph given of them, not just one.",
     "Rule 3. Never swap a face onto a picture. Rebuild the photograph.",
-    "Rule 4. Never use the reference image body. Build and proportions come only from the persona body photo.",
+    "Rule 4. Never use the reference image body. Build and proportions come only from the persona body photographs, all views together.",
     "Rule 5. Never use a face or a body from an override picture or a costume picture.",
   ].join(" ");
   if (continuing) {
     add(
       data.anchorDataUrl,
-      "Image {slot} is the only image. It is the selected photograph. Keep this person, face, body, clothes, jewelry, place, and light. Vary only the pose, expression, and camera angle.",
+      "Image {slot} is the selected photograph. Keep this person, clothes, jewelry, place, and light. Vary only the pose, expression, and camera angle.",
     );
+    // A new camera angle shows sides of the face and body the selected photograph can't.
+    for (const person of people) addFace(person);
+    for (const person of people) addBody(person);
   } else {
     const skip = [
       costumeOn ? "clothing" : "",
@@ -1154,19 +1200,11 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       `Image {slot} is the main reference. Use it only for what was not overridden. Do not use its face or its body.${skip.length ? ` Do not use its ${skip.join(", ")}.` : ""} Its face is covered and must not be reconstructed.`,
     );
     for (const person of people) {
-      const face = person.faceDataUrls[0];
-      if (!face) continue;
-      add(
-        face,
-        person.faceDataUrls.length > 1
-          ? `Image {slot} is the main face of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`
-          : `Image {slot} is the only face of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`,
-      );
+      addFace(person);
     }
     for (const person of people) {
       if (costumeOn && several) break;
-      const body = rankedBodies(person)[0];
-      if (body) add(body.dataUrl, bodyLine(person.name, body.view));
+      addBody(person);
     }
     for (const person of people) {
       if (!person.costumeDataUrl) continue;
@@ -1190,10 +1228,7 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       add(item.dataUrl, `Image {slot} is ${use}`);
     }
     if (costumeOn && several) {
-      for (const person of people) {
-        const body = rankedBodies(person)[0];
-        if (body) add(body.dataUrl, bodyLine(person.name, body.view));
-      }
+      for (const person of people) addBody(person);
     }
     for (const person of people) {
       for (const item of person.defaults) {
@@ -1204,13 +1239,14 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
         );
       }
     }
+    // Room left over goes to a larger copy of a photo that is already on a sheet.
     for (const person of people) {
-      for (const body of rankedBodies(person).slice(1)) add(body.dataUrl, bodyLine(person.name, body.view));
-    }
-    for (const person of people) {
-      person.faceDataUrls.slice(1).forEach((url, index) => {
-        add(url, `Image {slot} is angle ${index + 2} of ${person.name}'s face only. Identity only. Ignore its clothes, pose, place, and expression.`);
-      });
+      if (person.faceSheet && person.faceSheet.count > 1 && person.faceDataUrls[0]) {
+        add(
+          person.faceDataUrls[0],
+          `Image {slot} is a larger copy of one photograph from ${person.name}'s face sheet, for skin and fine detail. It does not outrank the other angles. Do not force its head angle onto this photograph.`,
+        );
+      }
     }
   }
   const countLine = several
@@ -1226,7 +1262,7 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       ? [
           "Create one new photograph that is a variation of the selected image, later in the same scene. Not a new place and not a new person. Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.",
           ...detail,
-          "Use only the selected image. Same person, same face, same body, same clothes, same place, same light. Change the pose, the expression, and the camera angle.",
+          "The clothes, jewelry, place, and light come only from the selected image. The person is the same person: their face and body must agree with the selected image and with every one of their own photographs, at whatever angle this one is taken from. Change the pose, the expression, and the camera angle.",
           data.note ? `Which moment to take: ${data.note}` : "Choose a different candid moment in this same scene.",
         ]
       : [
@@ -1266,7 +1302,7 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
   if (!continuing) lines.push(checklist);
   if (continuing) {
     lines.push(
-      "Do not use any photograph except the selected image. Do not rebuild the face or the body from a persona photo. The variation stays in this same scene.",
+      "The persona photographs are only for the face and the body. Do not take their clothes, places, light, or poses. The variation stays in this same scene.",
     );
   }
   const payload = {
@@ -1534,7 +1570,7 @@ export const beginClip = createServerFn({ method: "POST" })
     const references = Array.isArray(record.references)
       ? record.references
           .filter((item): item is string => typeof item === "string" && item.startsWith("data:image/"))
-          .slice(0, 4)
+          .slice(0, 7)
           .map((url) => assertDataUrl(url, "Reference"))
       : [];
     const asked = Math.round(Number(record.duration));
@@ -1562,6 +1598,15 @@ export const beginClip = createServerFn({ method: "POST" })
       // A long shot list may be more than the model reads. Try once with the old limit.
       const short = { ...withRefs, prompt: data.prompt.slice(0, 1200) };
       result = await xai("/videos/generations", { model: "grok-imagine-video-1.5", ...short }, 60_000);
+    }
+    if (!result.ok && data.references.length > 4 && /reference|unknown|extra|invalid|too many/i.test(result.error)) {
+      // Fewer pictures before none at all, without mentioning the ones left out.
+      const fewer = {
+        ...withRefs,
+        prompt: data.prompt.replace(/Reference picture [5-7] is [^]*?\.(?= Reference picture| Show them| Product|$)/g, ""),
+        reference_images: data.references.slice(0, 4).map((url) => ({ url })),
+      };
+      result = await xai("/videos/generations", { model: "grok-imagine-video-1.5", ...fewer }, 60_000);
     }
     if (!result.ok && data.references.length && /reference|unknown|extra|invalid/i.test(result.error)) {
       result = await xai("/videos/generations", { model: "grok-imagine-video-1.5", ...withEnd }, 60_000);

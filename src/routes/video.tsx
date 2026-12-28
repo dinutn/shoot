@@ -9,9 +9,17 @@ import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
 import { getBlob, putBlob, deleteBlob } from "@/lib/take/db";
-import { beginClip, editClip, fetchInstagram, pullImage, pullPublicImage, pullReferenceVideo } from "@/lib/take/functions";
+import {
+  beginClip,
+  editClip,
+  fetchInstagram,
+  pullImage,
+  pullPublicImage,
+  pullReferenceVideo,
+} from "@/lib/take/functions";
 import {
   blobToApiDataUrl,
+  viewSheet,
   blobToDataUrl,
   coverOverridePerson,
   cropHead,
@@ -35,6 +43,9 @@ import {
 } from "@/lib/take/types";
 import { LeftToday } from "@/components/take/account";
 import { errorWords, refreshUsage } from "@/lib/take/usage";
+
+/** Reference pictures one clip can take. */
+const MAX_REFERENCES = 7;
 
 export const Route = createFileRoute("/video")({
   component: VideoPage,
@@ -297,7 +308,8 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
       setError("That video isn’t on this device. Paste the link again.");
       return;
     }
-    const people = mode === "act" ? personas.filter((person) => personaIds.includes(person.id)) : [];
+    const people =
+      mode === "act" ? personas.filter((person) => personaIds.includes(person.id)) : [];
     const script = shotScript(shots, duration, toneOf);
     const ask = [motion.trim(), description.trim(), script].filter(Boolean).join(" ");
     const names = people.map((person) => person.name).filter(Boolean);
@@ -439,7 +451,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
       what: string,
       options?: { hide?: boolean; crop?: boolean },
     ) {
-      if (!blobId || references.length >= 4) return false;
+      if (!blobId || references.length >= MAX_REFERENCES) return false;
       const blob = await getBlob(blobId);
       if (!blob) return false;
       const prepared = options?.crop
@@ -447,14 +459,39 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         : options?.hide
           ? await coverOverridePerson(blob)
           : blob;
-      references.push(await blobToApiDataUrl(prepared));
+      return pushReference(await blobToApiDataUrl(prepared), what);
+    }
+    function pushReference(dataUrl: string, what: string) {
+      if (references.length >= MAX_REFERENCES) return false;
+      references.push(dataUrl);
       referenceLines.push(`Reference picture ${references.length} is ${what}.`);
       return true;
+    }
+    /** Every photo of one kind for a person, on one picture. */
+    async function addViews(person: (typeof people)[number], kind: "face" | "body", what: string) {
+      const blobs: Blob[] = [];
+      for (const photo of photosOf(person, kind)) {
+        const blob = await getBlob(photo.blobId);
+        if (blob) blobs.push(kind === "body" ? await coverOverridePerson(blob) : blob);
+      }
+      if (blobs.length < 2) return false;
+      return pushReference(
+        await blobToDataUrl(await viewSheet(blobs, kind)),
+        `a sheet of ${blobs.length} photographs of ${person.name} from different angles, ${what}. Study all of them together and follow the ones closest to the camera angle at each moment. Never show the sheet or a grid`,
+      );
     }
     if (mode === "act") {
       const queue: { blobId: string | null; what: string; hide?: boolean; crop?: boolean }[] = [];
       const second = people[1];
-      if (second) {
+      const secondSheet =
+        second && (await addViews(second, "face", `the face of ${second.name} and nobody else`));
+      if (people[0])
+        await addViews(
+          people[0],
+          "face",
+          `the same person as the start photograph. Use it for ${people[0].name}'s face and nobody else`,
+        );
+      if (second && !secondSheet) {
         const secondFace =
           photosOf(second, "face").find((photo) => photo.id === second.coverPhotoId) ??
           photosOf(second, "face")[0];
@@ -481,12 +518,15 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         });
       }
       const viewText = `${description} ${shots.map((shot) => `${shot.camera} ${shot.action}`).join(" ")}`;
+      // Faces, place and costumes go first. Body views fill what is left.
+      const later: typeof queue = [];
       for (const person of people) {
+        if (photosOf(person, "body").length > 1) continue;
         const body = photosOf(person, "body")
           .map((photo, index) => ({ photo, index, score: viewScore(photo.view, viewText) }))
           .sort((a, b) => b.score - a.score || a.index - b.index)[0]?.photo;
         if (!body) continue;
-        queue.push({
+        later.push({
           blobId: body.blobId,
           what: `${person.name}'s body shape only. The face is covered. Do not take a face from it`,
           hide: true,
@@ -496,17 +536,23 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         for (const item of (person.defaults ?? []).filter(
           (entry) => entry.enabled && entry.blobId,
         )) {
-          queue.push({
+          later.push({
             blobId: item.blobId,
             what: `${person.name}'s ${item.name} only. Do not copy a face or a body`,
             hide: true,
           });
         }
       }
-      for (const item of queue) {
-        if (references.length >= 4) break;
+      for (const item of queue)
         await addReference(item.blobId, item.what, { hide: item.hide, crop: item.crop });
-      }
+      for (const person of people)
+        await addViews(
+          person,
+          "body",
+          `${person.name}'s body shape only. The faces are covered. Do not take a face from it`,
+        );
+      for (const item of later)
+        await addReference(item.blobId, item.what, { hide: item.hide, crop: item.crop });
       const firstName = people[0]?.name ?? "The first person";
       const faceLine = second
         ? `${firstName}'s face is the start photograph. ${second.name}'s face is the face reference. Do not give them the same face. Do not take either face from a body, costume, or place picture.`
@@ -547,7 +593,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
     if (productBlob) {
       const use = productNote.trim() || "Use this product naturally in the scene.";
       prompt += ` Product, exactly as in the product photograph: ${use} Keep its shape, label, and color.`;
-      if (references.length < 4) {
+      if (references.length < MAX_REFERENCES) {
         references.push(await blobToApiDataUrl(productBlob));
         referenceLines.push(
           `Reference picture ${references.length} is the product. Keep its shape, label, and color.`,
@@ -743,8 +789,8 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
             </div>
           ) : (
             <p className="mb-5 text-sm leading-relaxed text-muted">
-              A Grok video, an Instagram reel, or a public mp4. The new clip follows it, the same way a
-              photo follows an image link.
+              A Grok video, an Instagram reel, or a public mp4. The new clip follows it, the same
+              way a photo follows an image link.
             </p>
           )}
           <Label>{mode === "frames" ? "03 Frames" : "03 Models"}</Label>

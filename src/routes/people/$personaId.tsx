@@ -320,10 +320,9 @@ function PersonaEditor({ personaId }: { personaId: string }) {
       const facePick: PersonaPhoto[] = [];
       if (cover) facePick.push(cover);
       for (const photo of faces) {
-        if (facePick.length >= (bodies.length ? 2 : 4)) break;
         if (!facePick.some((item) => item.id === photo.id)) facePick.push(photo);
       }
-      const ordered = [...facePick, ...bodies].slice(0, 8);
+      const ordered = [...facePick, ...bodies];
       const images: string[] = [];
       const views: string[] = [];
       let loadedFaces = 0;
@@ -447,8 +446,8 @@ function PersonaEditor({ personaId }: { personaId: string }) {
               title={item === "face" ? "Face" : "Body type"}
               lede={
                 item === "face"
-                  ? "Any photos work. Front, three-quarter and side views give the closest likeness."
-                  : "Any clothed photos work. Head-to-toe front, back and side views give the closest likeness."
+                  ? "Every photo here is used in each shoot. Add front, three-quarter and both side views for the closest likeness. The main photo is the profile picture."
+                  : "Every photo here is used in each shoot. Add clothed, head-to-toe front, back and side views for the closest likeness."
               }
               photos={item === "face" ? faces : bodies}
               coverId={item === "face" ? persona.coverPhotoId : null}

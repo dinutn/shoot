@@ -43,6 +43,7 @@ import {
 import { instagramTarget, isInstagramHost } from "@/lib/take/ig-parse";
 import {
   blobToApiDataUrl,
+  viewSheet,
   blobToDataUrl,
   coverOverridePerson,
   dataUrlToBlob,
@@ -67,6 +68,8 @@ import {
   personaCanTake,
   photosOf,
   pickBodyPhotos,
+  PHOTO_LIMIT,
+  bodyViewLabel,
   bodySizeLine,
   slugName,
   stampConfidence,
@@ -380,13 +383,14 @@ function PostStudio({ postId }: { postId: string }) {
       }
     }
     const continuing = Boolean(frame.fromFrameId);
-    const faceLimit = selected.length > 1 ? 1 : 3;
     const people: {
       name: string;
       imagePrompt: string;
       faceDataUrls: string[];
       bodyDataUrl: string;
       bodyRefs: { dataUrl: string; view: string }[];
+      faceSheet: { dataUrl: string; count: number } | null;
+      bodySheet: { dataUrl: string; count: number; views: string[] } | null;
       costumeNote: string;
       costumeDataUrl: string;
       defaults: { name: string; note: string; dataUrl: string }[];
@@ -395,14 +399,22 @@ function PostStudio({ postId }: { postId: string }) {
       const faces = photosOf(person, "face");
       const coverId = coverBlobId(person);
       const cover = faces.find((photo) => photo.blobId === coverId) ?? faces[0];
-      const ordered = [cover, ...faces.filter((photo) => photo.id !== cover?.id)]
-        .filter((photo): photo is NonNullable<typeof photo> => Boolean(photo))
-        .slice(0, faceLimit);
-      const faceDataUrls: string[] = [];
+      const ordered = [cover, ...faces.filter((photo) => photo.id !== cover?.id)].filter(
+        (photo): photo is NonNullable<typeof photo> => Boolean(photo),
+      );
+      const faceBlobs: Blob[] = [];
       for (const photo of ordered) {
         const blob = await getBlob(photo.blobId);
-        if (blob) faceDataUrls.push(await blobToApiDataUrl(blob));
+        if (blob) faceBlobs.push(blob);
       }
+      const faceDataUrls = faceBlobs[0] ? [await blobToApiDataUrl(faceBlobs[0])] : [];
+      const faceSheet =
+        faceBlobs.length > 1
+          ? {
+              dataUrl: await blobToDataUrl(await viewSheet(faceBlobs, "face")),
+              count: faceBlobs.length,
+            }
+          : null;
       if (!faceDataUrls.length) {
         await patchFrame(postId, frame.id, {
           status: "error",
@@ -410,12 +422,27 @@ function PostStudio({ postId }: { postId: string }) {
         });
         return;
       }
-      const bodyPhotos = pickBodyPhotos(photosOf(person, "body"), selected.length > 1 ? 2 : 3);
-      const bodyRefs: { dataUrl: string; view: string }[] = [];
-      for (const photo of bodyPhotos) {
+      const bodyViews: { blob: Blob; view: string }[] = [];
+      for (const photo of pickBodyPhotos(photosOf(person, "body"), PHOTO_LIMIT)) {
         const blob = await getBlob(photo.blobId);
-        if (blob) bodyRefs.push({ dataUrl: await blobToApiDataUrl(blob), view: photo.view ?? "" });
+        if (blob) bodyViews.push({ blob, view: photo.view ?? "" });
       }
+      const bodyRefs = bodyViews[0]
+        ? [{ dataUrl: await blobToApiDataUrl(bodyViews[0].blob), view: bodyViews[0].view }]
+        : [];
+      const bodySheet =
+        bodyViews.length > 1
+          ? {
+              dataUrl: await blobToDataUrl(
+                await viewSheet(
+                  bodyViews.map((item) => item.blob),
+                  "body",
+                ),
+              ),
+              count: bodyViews.length,
+              views: bodyViews.map((item) => item.view),
+            }
+          : null;
       if (!continuing && !bodyRefs.length) {
         await patchFrame(postId, frame.id, {
           status: "error",
@@ -447,6 +474,8 @@ function PostStudio({ postId }: { postId: string }) {
         faceDataUrls,
         bodyDataUrl: bodyRefs[0]?.dataUrl ?? "",
         bodyRefs,
+        faceSheet,
+        bodySheet,
         costumeNote: continuing ? "" : (costume?.note.trim() ?? ""),
         costumeDataUrl,
         defaults,
@@ -651,19 +680,19 @@ function PostStudio({ postId }: { postId: string }) {
       return true;
     setProgress("Reading the person…");
     const cover = faces.find((photo) => photo.id === person.coverPhotoId) ?? faces[0];
-    const facePick = cover ? [cover] : [];
-    for (const photo of faces) {
-      if (facePick.length >= 2) break;
-      if (!facePick.some((item) => item.id === photo.id)) facePick.push(photo);
-    }
-    const ordered = [...facePick, ...bodies.slice(0, 2)].slice(0, 4);
+    const facePick = [...(cover ? [cover] : []), ...faces.filter((photo) => photo !== cover)];
+    const ordered = [...facePick, ...pickBodyPhotos(bodies, PHOTO_LIMIT)];
     const images: string[] = [];
+    const views: string[] = [];
     let loadedFaces = 0;
     for (const photo of ordered) {
       const blob = await getBlob(photo.blobId);
       if (!blob) continue;
-      images.push(await blobToApiDataUrl(blob));
-      if (facePick.some((item) => item.id === photo.id)) loadedFaces += 1;
+      images.push(await blobToDataUrl(await fileToJpegBlob(blob, 420, 0.52)));
+      views.push(
+        photo.kind === "face" ? "face" : bodyViewLabel(photo.view).toLowerCase() || "body",
+      );
+      if (photo.kind === "face") loadedFaces += 1;
     }
     if (!images.length) {
       setError("Those photos couldn’t be read. Add them again.");
@@ -674,7 +703,7 @@ function PostStudio({ postId }: { postId: string }) {
       .filter(Boolean)
       .join("\n")
       .slice(0, 700);
-    const result = await analyzePersona({ data: { images, faceCount: loadedFaces, note } });
+    const result = await analyzePersona({ data: { images, faceCount: loadedFaces, note, views } });
     if (!result.ok) {
       setError(result.error);
       return false;
