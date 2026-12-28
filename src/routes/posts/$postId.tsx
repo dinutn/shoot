@@ -4,13 +4,7 @@ import { BlobImage } from "@/components/take/blob-image";
 import { OverrideCard } from "@/components/take/override-card";
 import { CropScreen } from "@/components/take/crop-image";
 import { LightPreview } from "@/components/take/light-preview";
-import {
-  ArrowIcon,
-  CrossIcon,
-  MinusIcon,
-  PlusIcon,
-  TickIcon,
-} from "@/components/take/icons";
+import { ArrowIcon, CrossIcon, MinusIcon, PlusIcon, TickIcon } from "@/components/take/icons";
 import {
   Choice,
   ConfirmBox,
@@ -403,6 +397,8 @@ function PostStudio({ postId }: { postId: string }) {
       bodyDataUrl: string;
       bodyRefs: { dataUrl: string; view: string }[];
       faceSheet: { dataUrl: string; count: number } | null;
+      /** The main face was cropped by hand, so the server must not trim it again. */
+      faceWhole: boolean;
       bodySheet: { dataUrl: string; count: number; views: string[] } | null;
       costumeNote: string;
       costumeDataUrl: string;
@@ -416,15 +412,18 @@ function PostStudio({ postId }: { postId: string }) {
         (photo): photo is NonNullable<typeof photo> => Boolean(photo),
       );
       const faceBlobs: Blob[] = [];
+      const whole: boolean[] = [];
       for (const photo of ordered) {
         const blob = await getBlob(photo.blobId);
-        if (blob) faceBlobs.push(blob);
+        if (!blob) continue;
+        faceBlobs.push(blob);
+        whole.push(photo.cropped === true);
       }
       const faceDataUrls = faceBlobs[0] ? [await blobToApiDataUrl(faceBlobs[0])] : [];
       const faceSheet =
         faceBlobs.length > 1
           ? {
-              dataUrl: await blobToDataUrl(await viewSheet(faceBlobs, "face")),
+              dataUrl: await blobToDataUrl(await viewSheet(faceBlobs, "face", whole)),
               count: faceBlobs.length,
             }
           : null;
@@ -488,6 +487,7 @@ function PostStudio({ postId }: { postId: string }) {
         bodyDataUrl: bodyRefs[0]?.dataUrl ?? "",
         bodyRefs,
         faceSheet,
+        faceWhole: whole[0] === true,
         bodySheet,
         costumeNote: continuing ? "" : (costume?.note.trim() ?? ""),
         costumeDataUrl,

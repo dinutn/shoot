@@ -157,3 +157,8 @@ export const SearchIcon = ({ size = 20 }: Props) => (
     <path d="M15 15l5 5" />
   </Icon>
 );
+export const CropIcon = ({ size = 20 }: Props) => (
+  <Icon size={size}>
+    <path d="M7 3v14h14M3 7h14v14" />
+  </Icon>
+);

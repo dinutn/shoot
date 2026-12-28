@@ -812,7 +812,7 @@ function readPeople(
   fallbackFaces: string[],
   fallbackBody: string,
   fallbackPrompt: string,
-): { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] {
+): { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] {
   if (!Array.isArray(record.people)) {
     return [
       {
@@ -822,6 +822,7 @@ function readPeople(
         bodyDataUrl: fallbackBody,
         bodyRefs: fallbackBody ? [{ dataUrl: fallbackBody, view: "" }] : [],
         faceSheet: null,
+        faceWhole: false,
         bodySheet: null,
         costumeNote: "",
         costumeDataUrl: "",
@@ -829,7 +830,7 @@ function readPeople(
       },
     ];
   }
-  const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] = [];
+  const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] = [];
   for (const item of record.people.slice(0, 2)) {
     if (!item || typeof item !== "object") continue;
     const raw = item as Record<string, unknown>;
@@ -858,7 +859,7 @@ function readPeople(
     const costumeDataUrl = typeof costumeRaw === "string" && costumeRaw.trim() ? assertDataUrl(costumeRaw, "A costume picture") : "";
     const defaults = readDefaults(raw.defaults);
     if (!faces.length && !body) continue;
-    people.push({ name, imagePrompt, faceDataUrls: faces, bodyDataUrl: body, bodyRefs: refs, faceSheet: readSheet(raw.faceSheet), bodySheet: readSheet(raw.bodySheet), costumeNote, costumeDataUrl, defaults });
+    people.push({ name, imagePrompt, faceDataUrls: faces, bodyDataUrl: body, bodyRefs: refs, faceSheet: readSheet(raw.faceSheet), faceWhole: raw.faceWhole === true, bodySheet: readSheet(raw.bodySheet), costumeNote, costumeDataUrl, defaults });
   }
   return people;
 }
@@ -1109,7 +1110,7 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
   const faceLimit = several ? 1 : 3;
   const people = data.people.map((person) => ({
     ...person,
-    faceDataUrls: person.faceDataUrls.slice(0, faceLimit).map((url) => cropPersonaHead(url)),
+    faceDataUrls: person.faceDataUrls.slice(0, faceLimit).map((url) => (person.faceWhole ? url : cropPersonaHead(url))),
   }));
   const scenePlate = continuing ? "" : coverReferenceFace(data.sceneDataUrl, read?.face ?? DEFAULT_FACE) || data.sceneDataUrl;
   const images: string[] = [];

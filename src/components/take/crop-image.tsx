@@ -59,13 +59,20 @@ const CORNERS: { id: Corner; label: string; className: string }[] = [
   },
 ];
 
-/** Full-screen crop for one reference. Drag the box or a corner, then keep it. */
+/** Narrower than this, a face loses the detail that makes it look like the person. */
+const SMALL = 300;
+
+/** Full-screen crop for one picture. Drag the box or a corner, then keep it. */
 export function CropScreen({
   blobId,
+  title = "Crop this reference",
+  hint,
   onCancel,
   onSave,
 }: {
   blobId: string;
+  title?: string;
+  hint?: string;
   onCancel: () => void;
   onSave: (blob: Blob) => Promise<void>;
 }) {
@@ -73,6 +80,7 @@ export function CropScreen({
   const drag = useRef<{ mode: Mode; x: number; y: number; crop: Crop } | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [crop, setCrop] = useState<Crop>({ x: 0, y: 0, w: 1, h: 1 });
+  const [width, setWidth] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -89,7 +97,7 @@ export function CropScreen({
     let objectUrl = "";
     void getBlob(blobId).then((blob) => {
       if (cancel || !blob) {
-        if (!cancel) setError("That reference is missing.");
+        if (!cancel) setError("That picture is missing.");
         return;
       }
       objectUrl = URL.createObjectURL(blob);
@@ -135,7 +143,7 @@ export function CropScreen({
     setError("");
     try {
       const blob = await getBlob(blobId);
-      if (!blob) throw new Error("That reference is missing.");
+      if (!blob) throw new Error("That picture is missing.");
       await onSave(await cropImage(blob, crop));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn’t crop that photo.");
@@ -147,11 +155,11 @@ export function CropScreen({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Crop reference"
+      aria-label={title}
       className="fixed inset-0 z-50 flex flex-col justify-center gap-3 bg-ink px-[18px] text-card"
     >
       <div className="mx-auto flex w-full max-w-xl items-center justify-between">
-        <span className="text-base font-semibold">Crop this reference</span>
+        <span className="text-base font-semibold">{title}</span>
         <button type="button" className="min-h-11 px-2 text-sm font-semibold" onClick={onCancel}>
           Cancel
         </button>
@@ -161,7 +169,8 @@ export function CropScreen({
           <div ref={frame} className="relative inline-block max-h-full max-w-full touch-none">
             <img
               src={url}
-              alt="Reference to crop"
+              alt="Picture to crop"
+              onLoad={(event) => setWidth(event.currentTarget.naturalWidth)}
               className="max-h-[62vh] max-w-full select-none"
               draggable={false}
             />
@@ -220,6 +229,16 @@ export function CropScreen({
           <p className="text-sm">Opening the photo…</p>
         )}
       </div>
+      {hint ? (
+        <p
+          role="status"
+          className="mx-auto w-full max-w-xl text-[13px] leading-[18px] text-[#d6d6d6]"
+        >
+          {width && width * crop.w < SMALL
+            ? "This part is small, so it may look less like them. Use a closer photo if you have one."
+            : hint}
+        </p>
+      ) : null}
       {error ? (
         <p className="mx-auto w-full max-w-xl text-sm font-semibold text-danger">{error}</p>
       ) : null}

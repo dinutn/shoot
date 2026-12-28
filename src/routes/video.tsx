@@ -445,6 +445,12 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
       .filter(Boolean)
       .join(" ");
     prompt = `${prompt} ${spoken}`.trim();
+    // Photos cropped by hand are sent whole.
+    const byHand = new Set(
+      personas.flatMap((person) =>
+        person.photos.filter((photo) => photo.cropped).map((photo) => photo.blobId),
+      ),
+    );
     const references: string[] = [];
     const referenceLines: string[] = [];
     async function addReference(
@@ -456,7 +462,9 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
       const blob = await getBlob(blobId);
       if (!blob) return false;
       const prepared = options?.crop
-        ? await cropHead(blob)
+        ? byHand.has(blobId)
+          ? blob
+          : await cropHead(blob)
         : options?.hide
           ? await coverOverridePerson(blob)
           : blob;
@@ -471,13 +479,16 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
     /** Every photo of one kind for a person, on one picture. */
     async function addViews(person: (typeof people)[number], kind: "face" | "body", what: string) {
       const blobs: Blob[] = [];
+      const whole: boolean[] = [];
       for (const photo of photosOf(person, kind)) {
         const blob = await getBlob(photo.blobId);
-        if (blob) blobs.push(kind === "body" ? await coverOverridePerson(blob) : blob);
+        if (!blob) continue;
+        blobs.push(kind === "body" ? await coverOverridePerson(blob) : blob);
+        whole.push(photo.cropped === true);
       }
       if (blobs.length < 2) return false;
       return pushReference(
-        await blobToDataUrl(await viewSheet(blobs, kind)),
+        await blobToDataUrl(await viewSheet(blobs, kind, whole)),
         `a sheet of ${blobs.length} photographs of ${person.name} from different angles, ${what}. Study all of them together and follow the ones closest to the camera angle at each moment. Never show the sheet or a grid`,
       );
     }
@@ -611,7 +622,9 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
     }
     setBusy(true);
     try {
-      const image = await blobToApiDataUrl(mode === "act" ? await cropHead(startBlob) : startBlob);
+      const image = await blobToApiDataUrl(
+        mode === "act" && !byHand.has(imageId) ? await cropHead(startBlob) : startBlob,
+      );
       let end = "";
       if (mode === "frames" && endImage) {
         const endBlob = await getBlob(endImage);

@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v86**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v87**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -113,6 +113,7 @@ When a costume, place, or pose override is on, it replaces only that variable. T
 
 - Uncovered main reference, so expression and the face box can be read. The server covers the face before `editPhotograph`.
 - One sheet with every face photo. The photos count equally. "Main" is only the profile picture, the first tile, and the start frame of a clip.
+- A model photo can be cropped, from its large view or in Edit. A cropped photo has `cropped: true` and is sent whole. Uncropped face photos still lose 12% at each side and the bottom 38% first, so any new code that sends a face must respect the flag.
 - One sheet with every body photo, with its views named in order. Sizes are head-width ratios: upper arm, chest, waist, hip, glute, thighs. They are measured on Read, from every photo, and stored on `analysis.body.form`.
 - Enabled costume note and picture, person covered.
 - Enabled override notes and pictures, person covered.

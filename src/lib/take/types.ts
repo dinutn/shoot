@@ -190,6 +190,8 @@ export type PersonaPhoto = {
   kind: PhotoKind;
   sourceUrl?: string;
   view?: string;
+  /** Cropped by hand, so it is sent whole. Other face photos lose their edges first. */
+  cropped?: boolean;
 };
 
 export const BODY_VIEWS = [

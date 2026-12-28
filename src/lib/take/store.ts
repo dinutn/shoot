@@ -25,6 +25,12 @@ type Studio = {
   ) => Promise<string | null>;
   removePhoto: (personaId: string, photoId: string) => Promise<void>;
   setCover: (personaId: string, photoId: string) => Promise<void>;
+  replacePhotoImage: (
+    personaId: string,
+    photoId: string,
+    blob: Blob,
+    cropped: boolean,
+  ) => Promise<void>;
   addGrokSource: (
     id: string,
     source: {
@@ -237,6 +243,30 @@ export const useStudio = create<Studio>((set, get) => ({
       };
       await db.putPersona(next);
       await forgetBlob(photo?.blobId);
+      set({
+        personas: sortByRecent(
+          get().personas.map((persona) => (persona.id === personaId ? next : persona)),
+        ),
+      });
+    }),
+
+  replacePhotoImage: (personaId, photoId, blob, cropped) =>
+    enqueue(async () => {
+      const current = get().personas.find((persona) => persona.id === personaId);
+      const photo = current?.photos.find((item) => item.id === photoId);
+      if (!current || !photo) return;
+      const blobId = crypto.randomUUID();
+      await db.putBlob(blobId, blob);
+      const next: Persona = {
+        ...current,
+        photos: current.photos.map((item) =>
+          item.id === photoId ? { ...item, blobId, cropped } : item,
+        ),
+        updatedAt: Date.now(),
+      };
+      await db.putPersona(next);
+      await forgetBlob(photo.blobId);
+      releaseBlobUrl(photo.blobId);
       set({
         personas: sortByRecent(
           get().personas.map((persona) => (persona.id === personaId ? next : persona)),

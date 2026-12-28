@@ -1,8 +1,17 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
-import { ArrowIcon, CrossIcon, NextIcon } from "@/components/take/icons";
-import { Choice, ConfirmBox, Lightbox, LinkField, UndoBar, useUndo } from "@/components/take/parts";
+import { ArrowIcon, CrossIcon, NextIcon, CropIcon } from "@/components/take/icons";
+import { CropScreen } from "@/components/take/crop-image";
+import {
+  Choice,
+  ConfirmBox,
+  Lightbox,
+  lightboxButton,
+  LinkField,
+  UndoBar,
+  useUndo,
+} from "@/components/take/parts";
 import { BackButton, BackLink, Label, PageTitle, Panel } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextField } from "@/components/ui/field";
@@ -81,6 +90,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
   const addPhotos = useStudio((state) => state.addPhotos);
   const addPhotoBlobs = useStudio((state) => state.addPhotoBlobs);
   const removePhoto = useStudio((state) => state.removePhoto);
+  const replacePhotoImage = useStudio((state) => state.replacePhotoImage);
   const setCover = useStudio((state) => state.setCover);
   const addGrokSource = useStudio((state) => state.addGrokSource);
   const patchGrokSource = useStudio((state) => state.patchGrokSource);
@@ -469,6 +479,9 @@ function PersonaEditor({ personaId }: { personaId: string }) {
                   : undefined
               }
               onRemove={(photoId) => void removePhoto(personaId, photoId)}
+              onReplace={(photoId, blob, cropped) =>
+                replacePhotoImage(personaId, photoId, blob, cropped)
+              }
               messages={messages}
             />
           </div>
@@ -781,6 +794,7 @@ function PhotoLane({
   onCover,
   onView,
   onRemove,
+  onReplace,
   messages,
 }: {
   kind: PhotoKind;
@@ -797,6 +811,7 @@ function PhotoLane({
   onCover: (photoId: string) => void;
   onView?: (photoId: string, view: string) => void;
   onRemove: (photoId: string) => void;
+  onReplace: (photoId: string, blob: Blob, cropped: boolean) => Promise<void>;
   messages: React.ReactNode;
 }) {
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -805,6 +820,21 @@ function PhotoLane({
   const [editing, setEditing] = useState(photos.length === 0);
   const [preview, setPreview] = useState<number | null>(null);
   const shown = photos.filter((photo) => photo.id !== removal.hidden);
+  const [cropping, setCropping] = useState("");
+  const [cropped, setCropped] = useState<{ id: string; blob: Blob; was: boolean } | null>(null);
+  const cropTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(cropTimer.current), []);
+  const target = shown.find((photo) => photo.id === cropping);
+
+  async function saveCrop(photo: PersonaPhoto, blob: Blob) {
+    const original = await getBlob(photo.blobId);
+    await onReplace(photo.id, blob, true);
+    setCropping("");
+    window.clearTimeout(cropTimer.current);
+    if (!original) return;
+    setCropped({ id: photo.id, blob: original, was: photo.cropped === true });
+    cropTimer.current = window.setTimeout(() => setCropped(null), 8000);
+  }
   return (
     <>
       <div className="mb-5 flex items-start justify-between gap-3">
@@ -861,6 +891,18 @@ function PhotoLane({
                     >
                       <span className="flex size-6 items-center justify-center rounded-full bg-ink text-card">
                         <CrossIcon size={14} />
+                      </span>
+                    </button>
+                  ) : null}
+                  {editing ? (
+                    <button
+                      type="button"
+                      aria-label={`Crop image ${index + 1}`}
+                      className="absolute left-0 top-0 flex size-11 items-center justify-center"
+                      onClick={() => setCropping(photo.id)}
+                    >
+                      <span className="flex size-7 items-center justify-center rounded-full bg-ink text-card">
+                        <CropIcon size={16} />
                       </span>
                     </button>
                   ) : null}
@@ -930,7 +972,8 @@ function PhotoLane({
               }}
             />
             <p className="px-1 text-[13px] leading-[18px] text-muted">
-              Instagram, Grok Imagine and image links all work.
+              Instagram, Grok Imagine and image links all work. Someone else in the picture? Tap the
+              crop button on it.
             </p>
           </>
         ) : null}
@@ -942,9 +985,42 @@ function PhotoLane({
           label="Image"
           onIndex={setPreview}
           onClose={() => setPreview(null)}
+        >
+          <button
+            type="button"
+            className={lightboxButton}
+            onClick={() => setCropping(shown[preview].id)}
+          >
+            Crop
+          </button>
+        </Lightbox>
+      ) : null}
+      {target ? (
+        <CropScreen
+          key={target.id}
+          blobId={target.blobId}
+          title={kind === "face" ? "Crop to the face" : "Crop to this person"}
+          hint={
+            kind === "face"
+              ? "Keep the whole head in, with the hair and chin. Leave anyone else out."
+              : "Keep them head to toe. Leave anyone else out."
+          }
+          onCancel={() => setCropping("")}
+          onSave={(blob) => saveCrop(target, blob)}
         />
       ) : null}
-      {removal.hidden ? <UndoBar text="Image removed" onUndo={removal.undo} /> : null}
+      {removal.hidden ? (
+        <UndoBar text="Image removed" onUndo={removal.undo} />
+      ) : cropped ? (
+        <UndoBar
+          text="Image cropped"
+          onUndo={() => {
+            window.clearTimeout(cropTimer.current);
+            void onReplace(cropped.id, cropped.blob, cropped.was);
+            setCropped(null);
+          }}
+        />
+      ) : null}
     </>
   );
 }

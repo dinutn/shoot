@@ -156,7 +156,11 @@ export async function cropHead(blob: Blob): Promise<Blob> {
  * model takes only five pictures, so separate photos crowd each other out and
  * the side views used to be dropped. One sheet carries every view.
  */
-export async function viewSheet(blobs: Blob[], kind: "face" | "body"): Promise<Blob> {
+export async function viewSheet(
+  blobs: Blob[],
+  kind: "face" | "body",
+  whole: boolean[] = [],
+): Promise<Blob> {
   const columns = blobs.length === 4 ? 2 : Math.min(3, blobs.length);
   const rows = Math.ceil(blobs.length / columns);
   const cell = kind === "face" ? { w: 480, h: 512 } : { w: 416, h: 624 };
@@ -171,9 +175,10 @@ export async function viewSheet(blobs: Blob[], kind: "face" | "body"): Promise<B
   for (const [index, blob] of blobs.entries()) {
     const bitmap = await createImageBitmap(blob);
     try {
-      // Faces lose the clothes below them, the same cut a single face photo gets.
+      // Faces lose the clothes below them, the same cut a single face photo gets,
+      // unless the person already cropped them.
       const from =
-        kind === "face"
+        kind === "face" && !whole[index]
           ? { x: bitmap.width * 0.12, w: bitmap.width * 0.76, h: bitmap.height * 0.62 }
           : { x: 0, w: bitmap.width, h: bitmap.height };
       const scale = Math.min(cell.w / from.w, cell.h / from.h);
