@@ -1137,7 +1137,12 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
     "Rule 4. Never use the reference image body. Build and proportions come only from the persona body photo.",
     "Rule 5. Never use a face or a body from an override picture or a costume picture.",
   ].join(" ");
-  if (!continuing) {
+  if (continuing) {
+    add(
+      data.anchorDataUrl,
+      "Image {slot} is the only image. It is the selected photograph. Keep this person, face, body, clothes, jewelry, place, and light. Vary only the pose, expression, and camera angle.",
+    );
+  } else {
     const skip = [
       costumeOn ? "clothing" : "",
       replaced.has("environment") ? "place" : "",
@@ -1148,23 +1153,21 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       scenePlate,
       `Image {slot} is the main reference. Use it only for what was not overridden. Do not use its face or its body.${skip.length ? ` Do not use its ${skip.join(", ")}.` : ""} Its face is covered and must not be reconstructed.`,
     );
-  }
-  for (const person of people) {
-    const face = person.faceDataUrls[0];
-    if (!face) continue;
-    add(
-      face,
-      person.faceDataUrls.length > 1
-        ? `Image {slot} is the main face of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`
-        : `Image {slot} is the only face of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`,
-    );
-  }
-  for (const person of people) {
-    if (costumeOn && several) break;
-    const body = rankedBodies(person)[0];
-    if (body) add(body.dataUrl, bodyLine(person.name, body.view));
-  }
-  if (!continuing) {
+    for (const person of people) {
+      const face = person.faceDataUrls[0];
+      if (!face) continue;
+      add(
+        face,
+        person.faceDataUrls.length > 1
+          ? `Image {slot} is the main face of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`
+          : `Image {slot} is the only face of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`,
+      );
+    }
+    for (const person of people) {
+      if (costumeOn && several) break;
+      const body = rankedBodies(person)[0];
+      if (body) add(body.dataUrl, bodyLine(person.name, body.view));
+    }
     for (const person of people) {
       if (!person.costumeDataUrl) continue;
       add(
@@ -1192,29 +1195,23 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
         if (body) add(body.dataUrl, bodyLine(person.name, body.view));
       }
     }
-  }
-  for (const person of people) {
-    for (const item of person.defaults) {
-      if (!item.dataUrl) continue;
-      add(
-        item.dataUrl,
-        `Image {slot} is only ${person.name}'s ${item.name}. Use that item exactly. Do not copy a face or a body from it.`,
-      );
+    for (const person of people) {
+      for (const item of person.defaults) {
+        if (!item.dataUrl) continue;
+        add(
+          item.dataUrl,
+          `Image {slot} is only ${person.name}'s ${item.name}. Use that item exactly. Do not copy a face or a body from it.`,
+        );
+      }
     }
-  }
-  for (const person of people) {
-    for (const body of rankedBodies(person).slice(1)) add(body.dataUrl, bodyLine(person.name, body.view));
-  }
-  for (const person of people) {
-    person.faceDataUrls.slice(1).forEach((url, index) => {
-      add(url, `Image {slot} is angle ${index + 2} of ${person.name}'s face only. Identity only. Ignore its clothes, pose, place, and expression.`);
-    });
-  }
-  if (continuing) {
-    add(
-      data.anchorDataUrl,
-      `Image {slot} is an earlier photograph from this photoshoot. Keep its outfit and place. ${data.light === "reference" ? "Keep its light." : "Replace its light with the light switch."} Change the pose and angle. Its face must stay the persona.`,
-    );
+    for (const person of people) {
+      for (const body of rankedBodies(person).slice(1)) add(body.dataUrl, bodyLine(person.name, body.view));
+    }
+    for (const person of people) {
+      person.faceDataUrls.slice(1).forEach((url, index) => {
+        add(url, `Image {slot} is angle ${index + 2} of ${person.name}'s face only. Identity only. Ignore its clothes, pose, place, and expression.`);
+      });
+    }
   }
   const countLine = several
     ? `Create a new photograph of exactly ${people.length} adults: ${people.map((person) => person.name).join(" and ")}. Never swap a face onto image 1. Rebuild both people.`
@@ -1224,13 +1221,13 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       ? interactionLine(data.interaction)
       : "";
   const lines = [
-    checklist,
+    ...(continuing ? [] : [checklist]),
     ...(continuing
       ? [
-          "Create one new photograph from later in the same photoshoot. Not a face swap. Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.",
+          "Create one new photograph that is a variation of the selected image, later in the same scene. Not a new place and not a new person. Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.",
           ...detail,
-          people.map((person) => `${person.name}: ${person.imagePrompt}`).join(" "),
-          data.note ? `Which moment to take: ${data.note}` : "Choose a different candid moment.",
+          "Use only the selected image. Same person, same face, same body, same clothes, same place, same light. Change the pose, the expression, and the camera angle.",
+          data.note ? `Which moment to take: ${data.note}` : "Choose a different candid moment in this same scene.",
         ]
       : [
           `${countLine} Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.`,
@@ -1247,14 +1244,14 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
           interaction,
           data.note ? `Extra note. It must not break the checklist: ${data.note}` : "No extra note.",
         ].filter(Boolean)),
-    checklist,
+    ...(continuing ? [] : [checklist]),
   ];
   if (data.realistic) lines.push(REALISTIC_LOOK);
   if (data.amateur) lines.push(AMATEUR_CAMERA);
   if (data.bio) lines.push(BIO_REALISM);
   if (data.photo) lines.push(PHOTO_REALISM);
-  if (data.light !== "reference") lines.push(LIGHT_LOOK[data.light]);
-  if (data.light === "studio") lines.push(RATIO_LOOK[data.lightRatio]);
+  if (!continuing && data.light !== "reference") lines.push(LIGHT_LOOK[data.light]);
+  if (!continuing && data.light === "studio") lines.push(RATIO_LOOK[data.lightRatio]);
   lines.push(ORDINARY_PHOTO);
   if (!continuing) {
     const keep = [
@@ -1266,7 +1263,12 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       `The ordinary-photo instruction must not turn the shoot into a face swap${keep.length ? `, and must not replace the ${keep.join(", ")} of the main reference` : ""}. An override that is on replaces only that one variable.`,
     );
   }
-  lines.push(checklist);
+  if (!continuing) lines.push(checklist);
+  if (continuing) {
+    lines.push(
+      "Do not use any photograph except the selected image. Do not rebuild the face or the body from a persona photo. The variation stays in this same scene.",
+    );
+  }
   const payload = {
     model: "grok-imagine-image-2.0",
     prompt: lines.join(" "),

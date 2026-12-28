@@ -804,7 +804,7 @@ function PostStudio({ postId }: { postId: string }) {
           id: crypto.randomUUID(),
           referenceId: source.referenceId,
           fromFrameId: source.id,
-          note: `Another photograph from this same photoshoot, a few minutes later. Moment ${index + 1} of ${total}. A different pose, expression, and camera angle.`,
+          note: `A variation of this selected photograph, in the same scene. Moment ${index + 1} of ${total}. Same person, clothes, and place. A different pose, expression, and camera angle.`,
           aspect: source.aspect,
           blobId: null,
           status: "taking",
@@ -2043,7 +2043,7 @@ function FrameTools({
   const ready = frame.status === "ready" && Boolean(frame.blobId);
   const stepper = "flex size-11 items-center justify-center disabled:text-[#b8b8b8]";
   // Photos added with More from this scene carry their own instruction. It is not the person’s edit.
-  const auto = frame.note.startsWith("Another photograph from this same photoshoot");
+  const auto = frame.note.startsWith("A variation of this selected photograph");
   return (
     <>
       {ready ? (
