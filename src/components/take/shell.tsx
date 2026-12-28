@@ -13,6 +13,7 @@ import {
   ShootIcon,
 } from "@/components/take/icons";
 import { currentShootId, readStep, useCurrentShoot, useKind, type Step } from "@/lib/take/current";
+import { latestReadyClip } from "@/lib/take/library";
 import { loadClips } from "@/lib/take/clips";
 import { useClipWatch } from "@/lib/take/clip-watch";
 import { onResume } from "@/lib/take/resume";
@@ -42,7 +43,7 @@ function useActiveTab(): TabId {
         return readStep((state.location.search as { step?: unknown }).step) ?? "shoot";
       if (path.startsWith("/video") || path.startsWith("/shoot")) return "shoot";
       if (path.startsWith("/edit") || path.startsWith("/clips")) return "edit";
-      if (path === "/post") return "post";
+      if (path === "/post" || path === "/compose") return "post";
       return "desk";
     },
   });
@@ -69,6 +70,8 @@ function TabLink({
   if (kind === "clip" && id === "shoot") return <Link to="/video" {...shared} />;
   if (kind === "clip" && id === "edit" && loadClips().length)
     return <Link to="/clips" {...shared} />;
+  const ready = kind === "clip" && id === "post" ? latestReadyClip() : "";
+  if (ready) return <Link to="/compose" search={{ clip: ready }} {...shared} />;
   const step: Step = id;
   const postId = currentShootId(posts, remembered);
   if (postId) return <Link to="/posts/$postId" params={{ postId }} search={{ step }} {...shared} />;

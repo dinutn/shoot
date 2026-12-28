@@ -355,6 +355,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         stackId: "",
         version: 1,
         secs: duration,
+        people: (mode === "act" ? chosen : []).map((person) => person.name),
       };
       clip.stackId = clip.id;
       saveClips([clip, ...loadClips()]);
@@ -637,6 +638,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         stackId: "",
         version: 1,
         secs: duration,
+        people: (mode === "act" ? chosen : []).map((person) => person.name),
       };
       clip.stackId = clip.id;
       saveClips([clip, ...loadClips()]);

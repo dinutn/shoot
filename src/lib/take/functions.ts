@@ -1391,6 +1391,51 @@ function pruneShootJobs() {
   }
 }
 
+/** What can be seen in a finished photograph, so the Gallery can find it. */
+export const tagPhoto = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    const url = (input as { image?: unknown } | null)?.image;
+    if (typeof url !== "string") throw new Error("Nothing to read.");
+    return { image: assertDataUrl(url, "The photo") };
+  })
+  .handler(async ({ data, context }) => {
+    const { charge } = await import("@/lib/take/usage.server");
+    const allowed = await charge(context.userId, "help");
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
+    const result = await xai(
+      "/chat/completions",
+      {
+        model: "grok-4.5",
+        temperature: 0,
+        max_tokens: 220,
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: "List what can be seen in this photograph so it can be found by search. Return JSON with keys tags and words. tags: 4 to 8 short labels, one or two words each, first letter capital, most useful first: the place, the main clothing, notable objects, the framing (Close-up, Half body or Full body), the light, and Smiling if they smile. words: up to 15 other plain words someone might search for, such as synonyms and colours, in one string. Do not guess who the person is, and do not mention age, ethnicity, religion, health, or body shape.",
+              },
+              { type: "image_url", image_url: { url: data.image } },
+            ],
+          },
+        ],
+      },
+      30_000,
+    );
+    if (!result.ok) return { ok: false as const, error: result.error };
+    try {
+      const parsed = extractJson(messageText(result.json)) as { tags?: unknown; words?: unknown };
+      const tags = Array.isArray(parsed.tags)
+        ? parsed.tags.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim().slice(0, 24)).filter(Boolean).slice(0, 8)
+        : [];
+      return { ok: true as const, tags, words: asText(parsed.words, "").slice(0, 300) };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t read that photo.") };
+    }
+  });
+
 export const suggestInteractions = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {

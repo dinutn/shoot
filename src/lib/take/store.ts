@@ -510,10 +510,12 @@ export const useStudio = create<Studio>((set, get) => ({
       const previous = current.frames.find((frame) => frame.id === frameId);
       if (!previous) return;
       const frame: Frame = { ...previous, ...patch, id: previous.id };
+      // Noting what is in a picture is not work on the shoot, so it keeps its place.
+      const quiet = Object.keys(patch).every((key) => key === "tags" || key === "words");
       const next: Post = {
         ...current,
         frames: current.frames.map((item) => (item.id === frameId ? frame : item)),
-        updatedAt: Date.now(),
+        updatedAt: quiet ? current.updatedAt : Date.now(),
       };
       await db.putPost(next);
       if (patch.blobId && previous.blobId && patch.blobId !== previous.blobId) {

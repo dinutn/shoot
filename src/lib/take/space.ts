@@ -59,7 +59,7 @@ export function openSpace(user: AppUser): void {
 export function openSampleSpace(): void {
   if (typeof window === "undefined" || account) return;
   account = SAMPLE;
-  suffix = "-sample-1";
+  suffix = "-sample-2";
 }
 
 export function isSampleSpace(): boolean {

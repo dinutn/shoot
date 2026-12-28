@@ -143,3 +143,17 @@ export const EditPenIcon = ({ size = 18 }: Props) => (
     <path d="M4.5 19.5l1-4L16 5l3 3L8.5 18.500z" />
   </Icon>
 );
+export const HeartIcon = ({ size = 24, on }: Props) => (
+  <Icon size={size}>
+    <path
+      fill={fill(on)}
+      d="M12 20s-7.500-4.600-7.500-10.200A4.300 4.300 0 0 1 12 7.200a4.300 4.300 0 0 1 7.500 2.600C19.500 15.400 12 20 12 20z"
+    />
+  </Icon>
+);
+export const SearchIcon = ({ size = 20 }: Props) => (
+  <Icon size={size}>
+    <circle cx="10.5" cy="10.5" r="6" />
+    <path d="M15 15l5 5" />
+  </Icon>
+);

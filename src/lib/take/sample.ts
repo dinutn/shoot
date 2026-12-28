@@ -86,6 +86,7 @@ export async function seedSample(): Promise<void> {
     status: "ready",
     createdAt: now + index,
     version: index,
+    tags: index === 1 ? ["Studio", "White shirt", "Half body"] : ["Studio", "Dark shirt", "Half body"],
   });
   const post: Post = {
     id: SHOOT,

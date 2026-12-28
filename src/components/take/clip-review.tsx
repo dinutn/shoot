@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { ConfirmBox, EmptyBox } from "@/components/take/parts";
+import { ArrowIcon } from "@/components/take/icons";
 import { KindSwitch } from "@/components/take/kind-switch";
 import { Label, PageTitle, Panel } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
@@ -215,7 +216,6 @@ function ClipTools({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [confirming, setConfirming] = useState(false);
   const ready = clip.status === "ready" && Boolean(clip.blobId);
   const tooLong = (clip.secs ?? 0) > LONGEST_EDIT;
@@ -239,25 +239,6 @@ function ClipTools({
     if (item) downloadBlob(item, item.name);
   }
 
-  async function share() {
-    setError("");
-    setNotice("");
-    const item = await file();
-    if (!item) return;
-    try {
-      if (navigator.canShare?.({ files: [item] })) {
-        await navigator.share({ files: [item], title: clip.name || "STUDIO" });
-        setNotice("Finish the post in Instagram.");
-        return;
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(errorWords(err, "Couldn’t hand the clip to Instagram."));
-      return;
-    }
-    setError("This device can’t share a video. Download it and add it in Instagram.");
-  }
-
   async function change() {
     if (!note.trim()) {
       setError("Write what to change.");
@@ -265,7 +246,6 @@ function ClipTools({
     }
     setBusy(true);
     setError("");
-    setNotice("");
     try {
       const item = await file();
       if (!item) return;
@@ -319,10 +299,6 @@ function ClipTools({
         <p role="alert" className="text-sm font-semibold leading-5 text-danger">
           {error}
         </p>
-      ) : notice ? (
-        <p role="status" className="text-sm leading-5 text-ink-soft">
-          {notice}
-        </p>
       ) : null}
       {ready && !tooLong ? (
         <div>
@@ -360,8 +336,13 @@ function ClipTools({
         Back to the shots
       </Button>
       {ready ? (
-        <Button full onClick={() => void share()}>
-          Share to Instagram
+        <Button
+          full
+          data-explore=""
+          onClick={() => void navigate({ to: "/compose", search: { clip: clip.id } })}
+        >
+          Continue to Post
+          <ArrowIcon />
         </Button>
       ) : null}
       <div className="flex justify-between">

@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v85**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v86**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -21,7 +21,7 @@ Shoot lists the saved shoots (`savedAt`) under New shoot: [src/components/take/s
 
 A frame with `keep: false` stays out of the post, the share and the download. Removing a picture waits five seconds for Undo (`useUndo`).
 
-Next stages, not built yet: Post step for a clip; sending the saved voice’s sound with a clip; studio light setups; product in photo shoots; test photo for the likeness score; gallery search, filters and favourites; Instagram connection; Google Drive.
+Next stages, not built yet: sending the saved voice’s sound with a clip; studio light setups; product in photo shoots; test photo for the likeness score; Instagram connection; Google Drive.
 
 ## Sign-in and daily limits
 
@@ -72,7 +72,10 @@ If a published app can't charge visitors' own credits, tell the owner so and lea
 | [src/lib/take/shots.ts](src/lib/take/shots.ts) | Shot list: timing, reading Excel, CSV or pasted rows, and the script sent to the model. |
 | [src/lib/take/clip-draft.ts](src/lib/take/clip-draft.ts) | Everything typed on the video page, saved as you type. |
 | [src/lib/take/clip-watch.ts](src/lib/take/clip-watch.ts) | Finishes clips from any screen. Mounted once in the shell. |
-| [src/routes/gallery.tsx](src/routes/gallery.tsx) | Pictures and clips on this phone. Share, download, delete. |
+| [src/routes/gallery.tsx](src/routes/gallery.tsx) | Photos, videos and stacks: search, filters, favourites, select, save, delete with Undo, create post. |
+| [src/routes/compose.tsx](src/routes/compose.tsx) | Post, for up to 10 Gallery photos or one clip. A shoot's own Post step is in `posts/$postId`. |
+| [src/lib/take/library.ts](src/lib/take/library.ts) | What Gallery items can be found by, favourites, and captions of Gallery posts. |
+| [src/lib/take/photo-tags.ts](src/lib/take/photo-tags.ts) | Reads what is in a photo, once, when it is made. One small model call each. Older photos are read only when asked. |
 | [src/lib/take/functions.ts](src/lib/take/functions.ts) | Server functions. Reading, still generation, video start. |
 | [src/lib/take/usage.server.ts](src/lib/take/usage.server.ts) | Daily limits per person. |
 | [src/components/take/account.tsx](src/components/take/account.tsx) | Sign-in screen, Account sheet, "left today" line. |
@@ -119,7 +122,7 @@ When a costume, place, or pose override is on, it replaces only that variable. T
 
 Look switches (realistic, amateur, bio, photo) and the light switch are prompt text. They must not change who the person is, and they must not silently cancel an override.
 
-Share opens the system share sheet. It does not publish. Gallery delete removes the picture and, for a still, the frame inside its shoot. It asks first and cannot be undone.
+Share opens the system share sheet. It does not publish. Gallery delete removes the picture and, for a still, the frame inside its shoot. It asks first, and Undo works for six seconds.
 
 ## Persona read
 

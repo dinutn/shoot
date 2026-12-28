@@ -21,6 +21,9 @@ export type Clip = {
   version: number;
   /** The length asked for. Clips made before v77 don’t have it. */
   secs?: number;
+  /** Names of the models in it. */
+  people?: string[];
+  caption?: string;
 };
 
 export function loadClips(): Clip[] {
@@ -51,6 +54,8 @@ export function loadClips(): Clip[] {
         stackId: clip.stackId || id,
         version: typeof clip.version === "number" && clip.version > 0 ? clip.version : 1,
         secs: typeof clip.secs === "number" ? clip.secs : undefined,
+        people: Array.isArray(clip.people) ? clip.people : undefined,
+        caption: clip.caption,
       };
     });
   } catch {

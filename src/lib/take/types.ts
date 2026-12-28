@@ -317,6 +317,10 @@ export type Frame = {
   fromFrameId?: string;
   /** False leaves this photograph out of the post. Missing means it goes in. */
   keep?: boolean;
+  /** What is in the picture, for Gallery search and filters. Missing until it is read. */
+  tags?: string[];
+  /** More words for the same things, for search only. */
+  words?: string;
 };
 
 export const SCENE_PARTS = [
@@ -424,6 +428,8 @@ export type Post = {
   interactionTags: string[];
   aspect: AspectId;
   caption: string;
+  /** Instagram accounts added to the end of the caption, without the @. */
+  mentions?: string[];
   savedAt: number | null;
   realistic: boolean;
   amateur: boolean;

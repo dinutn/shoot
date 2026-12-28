@@ -6,10 +6,8 @@ import { CropScreen } from "@/components/take/crop-image";
 import { LightPreview } from "@/components/take/light-preview";
 import {
   ArrowIcon,
-  BackIcon,
   CrossIcon,
   MinusIcon,
-  NextIcon,
   PlusIcon,
   TickIcon,
 } from "@/components/take/icons";
@@ -80,6 +78,9 @@ import {
   type Persona,
   type ScenePartId,
 } from "@/lib/take/types";
+import { readTags } from "@/lib/take/photo-tags";
+import { fullCaption, Mentions } from "@/components/take/mentions";
+import { PostPreview } from "@/components/take/post-preview";
 import { SavedShoots } from "@/components/take/saved-shoots";
 import { LeftToday } from "@/components/take/account";
 import { EmptyBox } from "@/components/take/parts";
@@ -87,8 +88,9 @@ import { KindSwitch } from "@/components/take/kind-switch";
 import { errorWords, refreshUsage } from "@/lib/take/usage";
 
 export const Route = createFileRoute("/posts/$postId")({
-  validateSearch: (search: Record<string, unknown>): { step?: Step } => ({
+  validateSearch: (search: Record<string, unknown>): { step?: Step; frame?: string } => ({
     step: readStep(search.step),
+    ...(typeof search.frame === "string" ? { frame: search.frame } : {}),
   }),
   component: PostPage,
 });
@@ -223,7 +225,15 @@ function PostStudio({ postId }: { postId: string }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [stack, setStack] = useState(0);
+  const [stack, setStack] = useState(() =>
+    Math.max(
+      0,
+      (post?.frames ?? [])
+        .slice()
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .findIndex((frame) => frame.id === search.frame),
+    ),
+  );
   const [busyFrame, setBusyFrame] = useState<string | null>(null);
   const [readingPair, setReadingPair] = useState(false);
   const [creativeTab, setCreativeTab] = useState<(typeof CREATIVE)[number]>("costume");
@@ -625,7 +635,14 @@ function PostStudio({ postId }: { postId: string }) {
           const blob = await fileToJpegBlob(dataUrlToBlob(status.dataUrl), 1440, 0.9);
           const blobId = crypto.randomUUID();
           await putBlob(blobId, blob);
-          await patchFrame(postId, frame.id, { status: "ready", blobId, error: undefined });
+          await patchFrame(postId, frame.id, {
+            status: "ready",
+            blobId,
+            error: undefined,
+            tags: undefined,
+            words: undefined,
+          });
+          void readTags(postId, frame.id);
           return;
         }
         if (status && "error" in status && status.error) {
@@ -991,7 +1008,7 @@ function PostStudio({ postId }: { postId: string }) {
   }
 
   async function copyCaption() {
-    const text = post?.caption.trim() ?? "";
+    const text = fullCaption(post?.caption ?? "", post?.mentions);
     if (!text) {
       setError("Write a caption first.");
       return;
@@ -1055,7 +1072,7 @@ function PostStudio({ postId }: { postId: string }) {
         }),
       );
     }
-    const text = live?.caption.trim() ?? "";
+    const text = fullCaption(live?.caption ?? "", live?.mentions);
     if (text) {
       try {
         await navigator.clipboard.writeText(text);
@@ -1352,7 +1369,11 @@ function PostStudio({ postId }: { postId: string }) {
                 </Button>
               </EmptyBox>
             ) : (
-              <PostPreview frames={kept} caption={post.caption} />
+              <PostPreview
+                items={kept.map((frame) => ({ id: frame.id, blobId: frame.blobId as string }))}
+                caption={post.caption}
+                mentions={post.mentions}
+              />
             )}
           </section>
 
@@ -1378,6 +1399,11 @@ function PostStudio({ postId }: { postId: string }) {
                 </Button>
               </div>
             </section>
+
+            <Mentions
+              value={post.mentions ?? []}
+              onChange={(mentions) => void patchPost(postId, { mentions })}
+            />
 
             <section>
               <Button full disabled={!kept.length} onClick={() => void sharePost()}>
@@ -2095,63 +2121,6 @@ function FramePicture({ frame, label }: { frame: Frame; label: string }) {
   return (
     <div className="flex min-h-64 w-full items-center justify-center bg-paper-2 px-6 text-center text-sm font-semibold leading-5 text-danger">
       {frame.error || "This photo didn’t come back."}
-    </div>
-  );
-}
-
-function PostPreview({ frames, caption }: { frames: Frame[]; caption: string }) {
-  const [at, setAt] = useState(0);
-  const index = Math.min(at, frames.length - 1);
-  const frame = frames[index];
-  if (!frame) return null;
-  const arrow = "absolute top-1/2 -mt-[22px] flex size-11 items-center justify-center";
-  const face = "flex size-8 items-center justify-center rounded-full bg-card text-ink";
-  return (
-    <div className="overflow-hidden rounded-lg border border-line bg-card">
-      <div className="flex h-14 items-center gap-2.5 px-3.5">
-        <span aria-hidden="true" className="size-8 rounded-full bg-line" />
-        <span className="text-sm font-semibold">Your handle</span>
-      </div>
-      <div className="relative bg-ink">
-        <FramePicture frame={frame} label={versionName(frame.version)} />
-        {frames.length > 1 ? (
-          <span className="absolute right-3 top-3 rounded-full bg-ink px-2.5 py-1 text-xs font-semibold text-card">
-            {index + 1}/{frames.length}
-          </span>
-        ) : null}
-        {index > 0 ? (
-          <button
-            type="button"
-            data-explore=""
-            aria-label="Previous photo"
-            className={`${arrow} left-1`}
-            onClick={() => setAt(index - 1)}
-          >
-            <span className={face}>
-              <BackIcon size={18} />
-            </span>
-          </button>
-        ) : null}
-        {index < frames.length - 1 ? (
-          <button
-            type="button"
-            data-explore=""
-            aria-label="Next photo"
-            className={`${arrow} right-1`}
-            onClick={() => setAt(index + 1)}
-          >
-            <span className={face}>
-              <NextIcon size={18} />
-            </span>
-          </button>
-        ) : null}
-      </div>
-      <p className="whitespace-pre-wrap px-3.5 py-3 text-sm leading-5">
-        <b className="font-semibold">Your handle</b>{" "}
-        <span className={caption.trim() ? "" : "text-muted"}>
-          {caption.trim() || "Your caption will show here."}
-        </span>
-      </p>
     </div>
   );
 }
