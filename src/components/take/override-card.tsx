@@ -50,7 +50,11 @@ export function OverrideCard({
       />
       {blobId ? (
         <div className="relative w-24">
-          <BlobImage blobId={blobId} alt={`${label} picture`} className="h-[120px] w-24 rounded-md" />
+          <BlobImage
+            blobId={blobId}
+            alt={`${label} picture`}
+            className="h-[120px] w-24 rounded-md"
+          />
           <button
             type="button"
             aria-label={`Remove the ${label} picture`}
@@ -75,7 +79,9 @@ export function OverrideCard({
           onFiles={onFiles}
         />
       )}
-      {filled ? <Switch label="Use in this shoot" on={enabled} onToggle={() => onToggle(!enabled)} /> : null}
+      {filled ? (
+        <Switch label="Use in this shoot" on={enabled} onToggle={() => onToggle(!enabled)} />
+      ) : null}
     </div>
   );
 }

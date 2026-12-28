@@ -8,7 +8,10 @@ import { useStudio } from "@/lib/take/store";
 const COPY: Record<Step, { title: string; body: string }> = {
   shoot: { title: "Prepare your shoot.", body: "Choose a model and a reference, then shoot." },
   edit: { title: "Review & refine.", body: "Your photos appear here after your first shoot." },
-  post: { title: "Ready to share.", body: "Photos you pick in Edit get their caption and preview here." },
+  post: {
+    title: "Ready to share.",
+    body: "Photos you pick in Edit get their caption and preview here.",
+  },
 };
 
 /** Shoot, Edit and Post open the shoot you worked on last. With none yet, this starts one. */
@@ -22,7 +25,13 @@ export function StepGate({ step }: { step: Step }) {
   const id = ready ? currentShootId(posts, remembered) : "";
 
   useEffect(() => {
-    if (id) void navigate({ to: "/posts/$postId", params: { postId: id }, search: { step }, replace: true });
+    if (id)
+      void navigate({
+        to: "/posts/$postId",
+        params: { postId: id },
+        search: { step },
+        replace: true,
+      });
   }, [id, navigate, step]);
 
   if (!ready || id) return <p className="text-sm text-muted">Opening your shoot…</p>;
@@ -31,11 +40,14 @@ export function StepGate({ step }: { step: Step }) {
       <PageTitle title={COPY[step].title} lede={COPY[step].body} />
       <Button
         full
+        className="md:w-auto"
         disabled={busy}
         onClick={() => {
           setBusy(true);
           void createPost()
-            .then((postId) => navigate({ to: "/posts/$postId", params: { postId }, search: { step: "shoot" } }))
+            .then((postId) =>
+              navigate({ to: "/posts/$postId", params: { postId }, search: { step: "shoot" } }),
+            )
             .finally(() => setBusy(false));
         }}
       >

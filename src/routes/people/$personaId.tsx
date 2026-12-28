@@ -7,18 +7,48 @@ import { BackButton, BackLink, Label, PageTitle, Panel } from "@/components/take
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextField } from "@/components/ui/field";
 import { deleteBlob, getBlob, putBlob } from "@/lib/take/db";
-import { analyzePersona, drawBodyFigure, fetchInstagram, pullImage, pullPublicImage, readGrokImagine, speakVoice } from "@/lib/take/functions";
+import {
+  analyzePersona,
+  drawBodyFigure,
+  fetchInstagram,
+  pullImage,
+  pullPublicImage,
+  readGrokImagine,
+  speakVoice,
+} from "@/lib/take/functions";
 import { instagramTarget } from "@/lib/take/ig-parse";
 import { grokPostTarget } from "@/lib/take/grok-link";
 import { blobToDataUrl, dataUrlToBlob, fileToJpegBlob } from "@/lib/take/images";
 import { useStudio } from "@/lib/take/store";
-import { BODY_VIEWS, DEFAULT_SUGGESTIONS, GENERATED_VOICES, PHOTO_LIMIT, VOICE_TONES, bodyViewLabel, coverBlobId, matchReport, photosOf, pickBodyPhotos, stampConfidence, type Analysis, type BodyForm, type Persona, type PersonaDefault, type PersonaPhoto, type PersonaVoice, type PhotoKind, type VoiceTone } from "@/lib/take/types";
+import {
+  BODY_VIEWS,
+  DEFAULT_SUGGESTIONS,
+  GENERATED_VOICES,
+  PHOTO_LIMIT,
+  VOICE_TONES,
+  bodyViewLabel,
+  coverBlobId,
+  matchReport,
+  photosOf,
+  pickBodyPhotos,
+  stampConfidence,
+  type Analysis,
+  type BodyForm,
+  type Persona,
+  type PersonaDefault,
+  type PersonaPhoto,
+  type PersonaVoice,
+  type PhotoKind,
+  type VoiceTone,
+} from "@/lib/take/types";
 
 const ITEMS = ["face", "body", "defaults", "voice", "measurements"] as const;
 type Item = (typeof ITEMS)[number];
 
 export const Route = createFileRoute("/people/$personaId")({
-  validateSearch: (search: Record<string, unknown>): { item?: Item } => ({ item: ITEMS.find((item) => item === search.item) }),
+  validateSearch: (search: Record<string, unknown>): { item?: Item } => ({
+    item: ITEMS.find((item) => item === search.item),
+  }),
   component: PersonaPage,
 });
 
@@ -35,7 +65,7 @@ function PersonaPage() {
     return (
       <>
         <BackLink to="/people" label="Models" />
-        <p className="text-sm text-muted">This model isn’t on this phone.</p>
+        <p className="text-sm text-muted">This model isn’t on this device.</p>
       </>
     );
   }
@@ -69,7 +99,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  if (!persona) return <p className="text-sm text-muted">This model isn’t on this phone.</p>;
+  if (!persona) return <p className="text-sm text-muted">This model isn’t on this device.</p>;
 
   const analysis = persona.analysis;
 
@@ -300,7 +330,9 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         const blob = await getBlob(photo.blobId);
         if (!blob) continue;
         images.push(await blobToDataUrl(await fileToJpegBlob(blob, 420, 0.52)));
-        views.push(photo.kind === "face" ? "face" : bodyViewLabel(photo.view).toLowerCase() || "body");
+        views.push(
+          photo.kind === "face" ? "face" : bodyViewLabel(photo.view).toLowerCase() || "body",
+        );
         if (photo.kind === "face") loadedFaces += 1;
       }
       if (!images.length) throw new Error("Those photos couldn’t be read. Add them again.");
@@ -309,7 +341,9 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         .filter(Boolean)
         .join("\n")
         .slice(0, 700);
-      const result = await analyzePersona({ data: { images, faceCount: loadedFaces, note, views } });
+      const result = await analyzePersona({
+        data: { images, faceCount: loadedFaces, note, views },
+      });
       if (!result.ok) {
         setError(result.error);
         return;
@@ -345,13 +379,18 @@ function PersonaEditor({ personaId }: { personaId: string }) {
             } else {
               const nextId = crypto.randomUUID();
               await putBlob(nextId, dataUrlToBlob(drawn.dataUrl));
-              if (persona.bodyFigureId && persona.bodyFigureId !== nextId) await deleteBlob(persona.bodyFigureId);
+              if (persona.bodyFigureId && persona.bodyFigureId !== nextId)
+                await deleteBlob(persona.bodyFigureId);
               bodyFigureId = nextId;
               await patchPersona(personaId, { bodyFigureId });
             }
           }
         } catch (err) {
-          setError(message(err) === "Load failed" ? "The body diagram didn’t load. The reading was saved." : message(err));
+          setError(
+            message(err) === "Load failed"
+              ? "The body diagram didn’t load. The reading was saved."
+              : message(err),
+          );
         }
       }
       setNotice(
@@ -370,8 +409,10 @@ function PersonaEditor({ personaId }: { personaId: string }) {
   const faces = photosOf(persona, "face");
   const bodies = photosOf(persona, "body");
   const read = analysis && !analysis.refused ? analysis : null;
-  const open = (next: Item) => void navigate({ to: "/people/$personaId", params: { personaId }, search: { item: next } });
-  const overview = () => void navigate({ to: "/people/$personaId", params: { personaId }, search: {} });
+  const open = (next: Item) =>
+    void navigate({ to: "/people/$personaId", params: { personaId }, search: { item: next } });
+  const overview = () =>
+    void navigate({ to: "/people/$personaId", params: { personaId }, search: {} });
 
   const messages = (
     <>
@@ -397,40 +438,52 @@ function PersonaEditor({ personaId }: { personaId: string }) {
     return (
       <>
         <BackButton label={persona.name} onClick={overview} />
-        <PhotoLane
-          key={item}
-          kind={item}
-          title={item === "face" ? "Face" : "Body type"}
-          lede={
-            item === "face"
-              ? "Any photos work. Front, three-quarter and side views give the closest likeness."
-              : "Any clothed photos work. Head-to-toe front, back and side views give the closest likeness."
-          }
-          photos={item === "face" ? faces : bodies}
-          coverId={item === "face" ? persona.coverPhotoId : null}
-          link={links[item]}
-          linking={linking === item}
-          busy={linking !== null}
-          onLinkChange={(value) => setLinks((current) => ({ ...current, [item]: value }))}
-          onFiles={(list) => void onFiles(item, list)}
-          onSubmitLink={() => void onLink(item)}
-          onCover={(photoId) => void setCover(personaId, photoId)}
-          onView={
-            item === "body"
-              ? (photoId, view) =>
-                  void patchPersona(personaId, {
-                    photos: persona.photos.map((photo) => (photo.id === photoId ? { ...photo, view } : photo)),
-                  })
-              : undefined
-          }
-          onRemove={(photoId) => void removePhoto(personaId, photoId)}
-          messages={messages}
-        />
-        <div className="mt-5">
-          <MatchScore persona={persona} kind={item} />
-          <Button className="mt-3" full variant="secondary" onClick={() => void readPerson()} disabled={reading || persona.photos.length === 0}>
-            {reading ? "Checking" : analysis ? "Check photos again" : "Check photos"}
-          </Button>
+        <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-8">
+          <div>
+            <PhotoLane
+              key={item}
+              kind={item}
+              title={item === "face" ? "Face" : "Body type"}
+              lede={
+                item === "face"
+                  ? "Any photos work. Front, three-quarter and side views give the closest likeness."
+                  : "Any clothed photos work. Head-to-toe front, back and side views give the closest likeness."
+              }
+              photos={item === "face" ? faces : bodies}
+              coverId={item === "face" ? persona.coverPhotoId : null}
+              link={links[item]}
+              linking={linking === item}
+              busy={linking !== null}
+              onLinkChange={(value) => setLinks((current) => ({ ...current, [item]: value }))}
+              onFiles={(list) => void onFiles(item, list)}
+              onSubmitLink={() => void onLink(item)}
+              onCover={(photoId) => void setCover(personaId, photoId)}
+              onView={
+                item === "body"
+                  ? (photoId, view) =>
+                      void patchPersona(personaId, {
+                        photos: persona.photos.map((photo) =>
+                          photo.id === photoId ? { ...photo, view } : photo,
+                        ),
+                      })
+                  : undefined
+              }
+              onRemove={(photoId) => void removePhoto(personaId, photoId)}
+              messages={messages}
+            />
+          </div>
+          <div className="mt-5 lg:mt-0">
+            <MatchScore persona={persona} kind={item} />
+            <Button
+              className="mt-3"
+              full
+              variant="secondary"
+              onClick={() => void readPerson()}
+              disabled={reading || persona.photos.length === 0}
+            >
+              {reading ? "Checking" : analysis ? "Check photos again" : "Check photos"}
+            </Button>
+          </div>
         </div>
       </>
     );
@@ -438,37 +491,60 @@ function PersonaEditor({ personaId }: { personaId: string }) {
 
   if (item === "defaults") {
     return (
-      <>
+      <div className="max-w-2xl">
         <BackButton label={persona.name} onClick={overview} />
-        <PageTitle title="Defaults" lede={`Always kept on ${persona.name}, unless a shoot changes it.`} />
+        <PageTitle
+          title="Defaults"
+          lede={`Always kept on ${persona.name}, unless a shoot changes it.`}
+        />
         <div className="mb-3 empty:hidden">{messages}</div>
-        <DefaultsBox persona={persona} onChange={(defaults) => void patchPersona(personaId, { defaults })} onError={setError} />
-      </>
+        <DefaultsBox
+          persona={persona}
+          onChange={(defaults) => void patchPersona(personaId, { defaults })}
+          onError={setError}
+        />
+      </div>
     );
   }
 
   if (item === "voice") {
     return (
-      <>
+      <div className="max-w-2xl">
         <BackButton label={persona.name} onClick={overview} />
-        <PageTitle title="Voice" lede="Make one or add a sample. The one marked Default is used in videos." />
+        <PageTitle
+          title="Voice"
+          lede="Make one or add a sample. The one marked Default is used in videos."
+        />
         <div className="mb-3 empty:hidden">{messages}</div>
-        <VoiceBox persona={persona} onChange={(voices) => void patchPersona(personaId, { voices })} onError={setError} />
-      </>
+        <VoiceBox
+          persona={persona}
+          onChange={(voices) => void patchPersona(personaId, { voices })}
+          onError={setError}
+        />
+      </div>
     );
   }
 
   if (item === "measurements") {
     return (
-      <>
+      <div className="max-w-2xl">
         <BackButton label={persona.name} onClick={overview} />
-        <PageTitle title="Measurements" lede="Worked out from the body photos. Sizes are in head widths." />
+        <PageTitle
+          title="Measurements"
+          lede="Worked out from the body photos. Sizes are in head widths."
+        />
         <div className="grid gap-4">
           {messages}
           {read ? (
             <>
               <Panel>
-                {persona.bodyFigureId ? <BlobImage blobId={persona.bodyFigureId} alt="Body outline, front and side" className="w-full rounded-md" /> : null}
+                {persona.bodyFigureId ? (
+                  <BlobImage
+                    blobId={persona.bodyFigureId}
+                    alt="Body outline, front and side"
+                    className="w-full rounded-md"
+                  />
+                ) : null}
                 <BodySizes form={read.body.form} />
               </Panel>
               <Panel className="grid grid-cols-2 gap-3">
@@ -481,7 +557,10 @@ function PersonaEditor({ personaId }: { personaId: string }) {
                     inputMode="numeric"
                     value={read.stature.heightCm ?? ""}
                     onChange={(event) =>
-                      updateAnalysis({ ...read, stature: { ...read.stature, heightCm: numberOrNull(event.target.value) } })
+                      updateAnalysis({
+                        ...read,
+                        stature: { ...read.stature, heightCm: numberOrNull(event.target.value) },
+                      })
                     }
                   />
                 </div>
@@ -494,7 +573,10 @@ function PersonaEditor({ personaId }: { personaId: string }) {
                     inputMode="numeric"
                     value={read.stature.weightKg ?? ""}
                     onChange={(event) =>
-                      updateAnalysis({ ...read, stature: { ...read.stature, weightKg: numberOrNull(event.target.value) } })
+                      updateAnalysis({
+                        ...read,
+                        stature: { ...read.stature, weightKg: numberOrNull(event.target.value) },
+                      })
                     }
                   />
                 </div>
@@ -503,11 +585,16 @@ function PersonaEditor({ personaId }: { personaId: string }) {
           ) : (
             <p className="px-1 text-sm text-muted">Check the photos to work these out.</p>
           )}
-          <Button full variant="secondary" onClick={() => void readPerson()} disabled={reading || persona.photos.length === 0}>
+          <Button
+            full
+            variant="secondary"
+            onClick={() => void readPerson()}
+            disabled={reading || persona.photos.length === 0}
+          >
             {reading ? "Checking" : analysis ? "Check photos again" : "Check photos"}
           </Button>
         </div>
-      </>
+      </div>
     );
   }
 
@@ -538,50 +625,92 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         </div>
       </div>
 
-      <div className="grid gap-5">
+      <div className="grid gap-5 lg:grid-cols-2 lg:items-start lg:gap-8">
         <section>
           <Label>Likeness score</Label>
           <Panel className="grid gap-4">
-            <ScoreMeter label="Face" score={matchReport(persona).face} band={matchReport(persona).faceLabel} />
-            <ScoreMeter label="Body type" score={matchReport(persona).body} band={matchReport(persona).bodyLabel} />
+            <ScoreMeter
+              label="Face"
+              score={matchReport(persona).face}
+              band={matchReport(persona).faceLabel}
+            />
+            <ScoreMeter
+              label="Body type"
+              score={matchReport(persona).body}
+              band={matchReport(persona).bodyLabel}
+            />
           </Panel>
-          <Button className="mt-2.5" full variant="secondary" onClick={() => void readPerson()} disabled={reading || persona.photos.length === 0}>
+          <Button
+            className="mt-2.5"
+            full
+            variant="secondary"
+            onClick={() => void readPerson()}
+            disabled={reading || persona.photos.length === 0}
+          >
             {reading ? "Checking" : analysis ? "Check photos again" : "Check photos"}
           </Button>
           <div className="mt-2 px-1 empty:hidden">{messages}</div>
         </section>
 
-        <section>
-          <Label>Profile architecture</Label>
-          <div className="grid gap-2">
-            <RowGroup title="Identity">
-              <Row label="Face" photos={faces} status={count(faces.length)} onOpen={() => open("face")} />
-              <Row label="Body type" photos={bodies} status={count(bodies.length)} onOpen={() => open("body")} />
-              <Row label="Measurements" status={read ? "Worked out" : "Not yet"} onOpen={() => open("measurements")} />
-            </RowGroup>
-            <RowGroup title="Defaults">
-              <Row
-                label="Hair, jewellery, marks"
-                status={defaultsOn.length ? defaultsOn.map((entry) => entry.name).join(", ") : "Not added"}
-                onOpen={() => open("defaults")}
-              />
-              <Row label="Voice" status={voice ? `${voice.name}, ${voice.tone}` : "Not added"} onOpen={() => open("voice")} />
-            </RowGroup>
-          </div>
-        </section>
+        <div className="grid gap-5">
+          <section>
+            <Label>Profile architecture</Label>
+            <div className="grid gap-2">
+              <RowGroup title="Identity">
+                <Row
+                  label="Face"
+                  photos={faces}
+                  status={count(faces.length)}
+                  onOpen={() => open("face")}
+                />
+                <Row
+                  label="Body type"
+                  photos={bodies}
+                  status={count(bodies.length)}
+                  onOpen={() => open("body")}
+                />
+                <Row
+                  label="Measurements"
+                  status={read ? "Worked out" : "Not yet"}
+                  onOpen={() => open("measurements")}
+                />
+              </RowGroup>
+              <RowGroup title="Defaults">
+                <Row
+                  label="Hair, jewellery, marks"
+                  status={
+                    defaultsOn.length
+                      ? defaultsOn.map((entry) => entry.name).join(", ")
+                      : "Not added"
+                  }
+                  onOpen={() => open("defaults")}
+                />
+                <Row
+                  label="Voice"
+                  status={voice ? `${voice.name}, ${voice.tone}` : "Not added"}
+                  onOpen={() => open("voice")}
+                />
+              </RowGroup>
+            </div>
+          </section>
 
-        <Button full onClick={() => void shootWith()}>
-          Use in a shoot
-          <ArrowIcon />
-        </Button>
-        <Button variant="danger" className="justify-self-center" onClick={() => setConfirmDelete(true)}>
-          Delete model
-        </Button>
+          <Button full onClick={() => void shootWith()}>
+            Use in a shoot
+            <ArrowIcon />
+          </Button>
+          <Button
+            variant="danger"
+            className="justify-self-center"
+            onClick={() => setConfirmDelete(true)}
+          >
+            Delete model
+          </Button>
+        </div>
       </div>
       {confirmDelete ? (
         <ConfirmBox
           title={`Delete ${persona.name}?`}
-          body="This removes the saved photos, defaults and voice from this phone. Photos already made with this model stay in your Gallery. You can’t undo this."
+          body="This removes the saved photos, defaults and voice from this device. Photos already made with this model stay in your Gallery. You can’t undo this."
           keep="Keep model"
           onKeep={() => setConfirmDelete(false)}
           onConfirm={() => void removePersona(personaId).then(() => navigate({ to: "/people" }))}
@@ -602,7 +731,17 @@ function RowGroup({ title, children }: { title: string; children: React.ReactNod
   );
 }
 
-function Row({ label, status, photos = [], onOpen }: { label: string; status: string; photos?: PersonaPhoto[]; onOpen: () => void }) {
+function Row({
+  label,
+  status,
+  photos = [],
+  onOpen,
+}: {
+  label: string;
+  status: string;
+  photos?: PersonaPhoto[];
+  onOpen: () => void;
+}) {
   return (
     <button
       type="button"
@@ -612,7 +751,12 @@ function Row({ label, status, photos = [], onOpen }: { label: string; status: st
       <span className="shrink-0">{label}</span>
       <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted">
         {photos.slice(0, 3).map((photo) => (
-          <BlobImage key={photo.id} blobId={photo.blobId} alt="" className="h-11 w-9 shrink-0 rounded" />
+          <BlobImage
+            key={photo.id}
+            blobId={photo.blobId}
+            alt=""
+            className="h-11 w-9 shrink-0 rounded"
+          />
         ))}
         <span className="truncate">{status}</span>
         <NextIcon size={18} />
@@ -668,7 +812,11 @@ function PhotoLane({
           <p className="mt-1 text-[13px] leading-[18px] text-muted">{lede}</p>
         </div>
         {photos.length ? (
-          <Button variant={editing ? "primary" : "secondary"} className="shrink-0" onClick={() => setEditing(!editing)}>
+          <Button
+            variant={editing ? "primary" : "secondary"}
+            className="shrink-0"
+            onClick={() => setEditing(!editing)}
+          >
             {editing ? "Done" : "Edit"}
           </Button>
         ) : null}
@@ -677,14 +825,25 @@ function PhotoLane({
         <Label side={`${shown.length} of ${PHOTO_LIMIT}`}>Images</Label>
         {messages}
         {shown.length ? (
-          <ul className={`-mt-2 grid gap-2 ${editing ? "grid-cols-2" : "grid-cols-3"}`}>
+          <ul
+            className={`-mt-2 grid gap-2 ${editing ? "grid-cols-2 md:grid-cols-3" : "grid-cols-3"}`}
+          >
             {shown.map((photo, index) => {
               const main = kind === "face" && photo.id === coverId;
               const view = bodyViewLabel(photo.view);
               return (
                 <li key={photo.id} className="relative">
-                  <button type="button" aria-label={`View image ${index + 1} large`} className="block w-full" onClick={() => setPreview(index)}>
-                    <BlobImage blobId={photo.blobId} alt="" className="aspect-[4/5] w-full rounded-lg" />
+                  <button
+                    type="button"
+                    aria-label={`View image ${index + 1} large`}
+                    className="block w-full"
+                    onClick={() => setPreview(index)}
+                  >
+                    <BlobImage
+                      blobId={photo.blobId}
+                      alt=""
+                      className="aspect-[4/5] w-full rounded-lg"
+                    />
                   </button>
                   {!editing && (main || view) ? (
                     <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-md bg-card px-1.5 text-xs font-semibold leading-5">
@@ -747,7 +906,12 @@ function PhotoLane({
               }}
               onFiles={(files) => onFiles(files ? [...files] : null)}
             />
-            <Button variant="secondary" full disabled={busy} onClick={() => cameraRef.current?.click()}>
+            <Button
+              variant="secondary"
+              full
+              disabled={busy}
+              onClick={() => cameraRef.current?.click()}
+            >
               Take a photo
             </Button>
             <input
@@ -763,12 +927,20 @@ function PhotoLane({
                 event.target.value = "";
               }}
             />
-            <p className="px-1 text-[13px] leading-[18px] text-muted">Instagram, Grok Imagine and image links all work.</p>
+            <p className="px-1 text-[13px] leading-[18px] text-muted">
+              Instagram, Grok Imagine and image links all work.
+            </p>
           </>
         ) : null}
       </div>
       {preview !== null && shown[preview] ? (
-        <Lightbox blobIds={shown.map((photo) => photo.blobId)} index={preview} label="Image" onIndex={setPreview} onClose={() => setPreview(null)} />
+        <Lightbox
+          blobIds={shown.map((photo) => photo.blobId)}
+          index={preview}
+          label="Image"
+          onIndex={setPreview}
+          onClose={() => setPreview(null)}
+        />
       ) : null}
       {removal.hidden ? <UndoBar text="Image removed" onUndo={removal.undo} /> : null}
     </>
@@ -783,11 +955,19 @@ function MatchScore({ persona, kind }: { persona: Persona; kind: PhotoKind }) {
     <section>
       <Label>Likeness score</Label>
       <Panel>
-        <ScoreMeter label={face ? "Face" : "Body type"} score={face ? report.face : report.body} band={face ? report.faceLabel : report.bodyLabel} />
-        <p className="mt-2 text-[13px] leading-[18px] text-muted">An estimate of how closely new shoots will match, based on these photos.</p>
+        <ScoreMeter
+          label={face ? "Face" : "Body type"}
+          score={face ? report.face : report.body}
+          band={face ? report.faceLabel : report.bodyLabel}
+        />
+        <p className="mt-2 text-[13px] leading-[18px] text-muted">
+          An estimate of how closely new shoots will match, based on these photos.
+        </p>
         {tips.length ? (
           <>
-            <h3 className="mt-3 border-t border-line pt-3 text-sm font-semibold">To raise the score</h3>
+            <h3 className="mt-3 border-t border-line pt-3 text-sm font-semibold">
+              To raise the score
+            </h3>
             <ul className="mt-1.5 grid gap-1.5">
               {tips.map((tip) => (
                 <li key={tip} className="text-[13px] leading-[18px] text-ink-soft">
@@ -880,7 +1060,10 @@ function DefaultsBox({
       onError("Eight defaults is the limit.");
       return;
     }
-    save([...defaults, { id: crypto.randomUUID(), name: trimmed, note: "", blobId: null, enabled: true }]);
+    save([
+      ...defaults,
+      { id: crypto.randomUUID(), name: trimmed, note: "", blobId: null, enabled: true },
+    ]);
     setCustom("");
   }
 
@@ -945,7 +1128,11 @@ function DefaultsBox({
           addName(custom);
         }}
       >
-        <TextField value={custom} placeholder="Name a default" onChange={(event) => setCustom(event.target.value)} />
+        <TextField
+          value={custom}
+          placeholder="Name a default"
+          onChange={(event) => setCustom(event.target.value)}
+        />
         <Button type="submit" variant="secondary">
           Add
         </Button>
@@ -975,7 +1162,13 @@ function DefaultsBox({
                   type="button"
                   aria-pressed={item.enabled}
                   className={`min-h-11 rounded-full border px-3 text-sm ${item.enabled ? "border-ink bg-ink text-paper" : "border-line text-muted"}`}
-                  onClick={() => save(defaults.map((entry) => (entry.id === item.id ? { ...entry, enabled: !entry.enabled } : entry)))}
+                  onClick={() =>
+                    save(
+                      defaults.map((entry) =>
+                        entry.id === item.id ? { ...entry, enabled: !entry.enabled } : entry,
+                      ),
+                    )
+                  }
                 >
                   {item.enabled ? "On" : "Off"}
                 </button>
@@ -996,10 +1189,22 @@ function DefaultsBox({
                 value={item.note}
                 placeholder="Short note, if the picture isn’t enough"
                 onChange={(event) =>
-                  save(defaults.map((entry) => (entry.id === item.id ? { ...entry, note: event.target.value.slice(0, 160) } : entry)))
+                  save(
+                    defaults.map((entry) =>
+                      entry.id === item.id
+                        ? { ...entry, note: event.target.value.slice(0, 160) }
+                        : entry,
+                    ),
+                  )
                 }
               />
-              {item.blobId ? <BlobImage blobId={item.blobId} alt="" className="mt-3 aspect-[3/4] w-24 rounded-md" /> : null}
+              {item.blobId ? (
+                <BlobImage
+                  blobId={item.blobId}
+                  alt=""
+                  className="mt-3 aspect-[3/4] w-24 rounded-md"
+                />
+              ) : null}
               <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                 <Button
                   variant="secondary"
@@ -1015,7 +1220,9 @@ function DefaultsBox({
                   value={links[item.id] ?? ""}
                   inputMode="url"
                   placeholder="Image link"
-                  onChange={(event) => setLinks((current) => ({ ...current, [item.id]: event.target.value }))}
+                  onChange={(event) =>
+                    setLinks((current) => ({ ...current, [item.id]: event.target.value }))
+                  }
                 />
                 <Button
                   variant="secondary"
@@ -1058,7 +1265,9 @@ function VoiceBox({
   const [making, setMaking] = useState(false);
 
   function save(next: PersonaVoice[]) {
-    const flagged = next.some((voice) => voice.isDefault) ? next : next.map((voice, index) => ({ ...voice, isDefault: index === 0 }));
+    const flagged = next.some((voice) => voice.isDefault)
+      ? next
+      : next.map((voice, index) => ({ ...voice, isDefault: index === 0 }));
     onChange(flagged.slice(0, 6));
   }
 
@@ -1177,7 +1386,10 @@ function VoiceBox({
       {voices.length === 0 ? <p className="mt-4 text-sm text-muted">No voice yet.</p> : null}
       <ul className="mt-4 grid gap-2">
         {voices.map((voice) => (
-          <li key={voice.id} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2">
+          <li
+            key={voice.id}
+            className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2"
+          >
             <VoicePlay blobId={voice.blobId} />
             <span className="min-w-0 flex-1 text-sm">
               {voice.name}
@@ -1186,7 +1398,9 @@ function VoiceBox({
             <Button
               variant={voice.isDefault ? "primary" : "secondary"}
               className="px-2"
-              onClick={() => save(voices.map((item) => ({ ...item, isDefault: item.id === voice.id })))}
+              onClick={() =>
+                save(voices.map((item) => ({ ...item, isDefault: item.id === voice.id })))
+              }
             >
               {voice.isDefault ? "Default" : "Use"}
             </Button>

@@ -53,12 +53,18 @@ function GalleryPage() {
   const pictures: Picture[] = posts.flatMap((post) =>
     post.frames
       .filter((frame) => frame.status === "ready" && frame.blobId)
-      .map((frame) => ({ id: frame.id, postId: post.id, blobId: frame.blobId as string, title: post.title })),
+      .map((frame) => ({
+        id: frame.id,
+        postId: post.id,
+        blobId: frame.blobId as string,
+        title: post.title,
+      })),
   );
   const videos = clips.filter((clip) => clip.status === "ready" && clip.blobId);
   const items = tab === "picture" ? pictures : videos;
 
-  const noun = (count: number) => (tab === "picture" ? "photo" : "video") + (count === 1 ? "" : "s");
+  const noun = (count: number) =>
+    (tab === "picture" ? "photo" : "video") + (count === 1 ? "" : "s");
 
   function switchTab(next: "picture" | "video") {
     setTab(next);
@@ -70,7 +76,9 @@ function GalleryPage() {
   }
 
   function toggle(id: string) {
-    setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+    setSelected((current) =>
+      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+    );
   }
 
   async function removeSelected() {
@@ -100,9 +108,17 @@ function GalleryPage() {
       const blob = await getBlob(blobId);
       if (!blob) continue;
       const title = "title" in item ? item.title : item.name;
-      const safe = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "shoot";
+      const safe =
+        title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || "shoot";
       const ext = tab === "picture" ? "jpg" : "mp4";
-      files.push(new File([blob], `studio-${safe}.${ext}`, { type: blob.type || (tab === "picture" ? "image/jpeg" : "video/mp4") }));
+      files.push(
+        new File([blob], `studio-${safe}.${ext}`, {
+          type: blob.type || (tab === "picture" ? "image/jpeg" : "video/mp4"),
+        }),
+      );
     }
     return files;
   }
@@ -112,7 +128,7 @@ function GalleryPage() {
     setNotice("");
     const files = await filesFor(selected);
     if (!files.length) {
-      setError("Those files aren’t on this phone.");
+      setError("Those files aren’t on this device.");
       return;
     }
     try {
@@ -132,7 +148,7 @@ function GalleryPage() {
   async function downloadSelected() {
     const files = await filesFor(selected);
     if (!files.length) {
-      setError("Those files aren’t on this phone.");
+      setError("Those files aren’t on this device.");
       return;
     }
     files.forEach((file) => downloadBlob(file, file.name));
@@ -153,7 +169,7 @@ function GalleryPage() {
     try {
       const blob = await getBlob(clip.blobId);
       if (!blob) {
-        setError("That clip isn’t on this phone.");
+        setError("That clip isn’t on this device.");
         return;
       }
       if (blob.size > 8_000_000) {
@@ -179,7 +195,9 @@ function GalleryPage() {
         startedAt: Date.now(),
         frozenMs: 0,
         stackId: clip.stackId || clip.id,
-        version: nextVersion(loadClips().filter((item) => (item.stackId || item.id) === (clip.stackId || clip.id))),
+        version: nextVersion(
+          loadClips().filter((item) => (item.stackId || item.id) === (clip.stackId || clip.id)),
+        ),
       };
       saveClips([next, ...loadClips()].slice(0, 24));
       setClips(loadClips());
@@ -195,8 +213,11 @@ function GalleryPage() {
 
   return (
     <>
-      <PageTitle title="Your creative library." lede="Photos and videos from your shoots, saved on this phone." />
-      <div className="mb-2 grid grid-cols-2 gap-2">
+      <PageTitle
+        title="Your creative library."
+        lede="Photos and videos from your shoots, saved on this device."
+      />
+      <div className="mb-2 grid max-w-xl grid-cols-2 gap-2">
         <Choice on={tab === "picture"} onClick={() => switchTab("picture")}>
           Photos
         </Choice>
@@ -214,7 +235,9 @@ function GalleryPage() {
               <button
                 type="button"
                 className={textButton}
-                onClick={() => setSelected(selected.length === items.length ? [] : items.map((item) => item.id))}
+                onClick={() =>
+                  setSelected(selected.length === items.length ? [] : items.map((item) => item.id))
+                }
               >
                 {selected.length === items.length ? "Clear all" : "Select all"}
               </button>
@@ -241,10 +264,12 @@ function GalleryPage() {
       {items.length === 0 ? (
         <div className="rounded-lg border border-dashed border-[#b8b8b8] px-5 py-8 text-center">
           <p className="text-base font-semibold">No {noun(2)} yet</p>
-          <p className="mt-1 text-[13px] leading-[18px] text-muted">What you shoot is saved here.</p>
+          <p className="mt-1 text-[13px] leading-[18px] text-muted">
+            What you shoot is saved here.
+          </p>
         </div>
       ) : null}
-      <ul className="grid grid-cols-3 gap-1.5">
+      <ul className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 lg:grid-cols-6">
         {items.map((item, index) => {
           const on = selected.includes(item.id);
           const thumb = "thumbId" in item && item.thumbId ? item.thumbId : item.blobId;
@@ -279,13 +304,27 @@ function GalleryPage() {
       {selecting ? (
         <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card pb-[env(safe-area-inset-bottom)]">
           <div className="mx-auto flex h-[72px] max-w-xl items-center gap-2 px-[18px]">
-            <Button variant="danger" className="px-2" disabled={!selected.length} onClick={() => setConfirming(true)}>
+            <Button
+              variant="danger"
+              className="px-2"
+              disabled={!selected.length}
+              onClick={() => setConfirming(true)}
+            >
               Delete
             </Button>
-            <Button variant="secondary" className="px-3" disabled={!selected.length} onClick={() => void downloadSelected()}>
+            <Button
+              variant="secondary"
+              className="px-3"
+              disabled={!selected.length}
+              onClick={() => void downloadSelected()}
+            >
               Download
             </Button>
-            <Button className="min-w-0 flex-1 px-2" disabled={!selected.length} onClick={() => void shareSelected()}>
+            <Button
+              className="min-w-0 flex-1 px-2"
+              disabled={!selected.length}
+              onClick={() => void shareSelected()}
+            >
               Share
             </Button>
           </div>
@@ -297,7 +336,7 @@ function GalleryPage() {
           body={
             tab === "picture"
               ? "This also takes them out of their shoot. You can’t undo this."
-              : "This removes them from this phone. You can’t undo this."
+              : "This removes them from this device. You can’t undo this."
           }
           onKeep={() => setConfirming(false)}
           onConfirm={() => {
@@ -387,10 +426,20 @@ function Viewer({
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <p className="truncate text-sm">{title}</p>
         <div className="flex gap-2">
-          <Button variant="secondary" className="px-2" disabled={index === 0} onClick={() => step(-1)}>
+          <Button
+            variant="secondary"
+            className="px-2"
+            disabled={index === 0}
+            onClick={() => step(-1)}
+          >
             Previous
           </Button>
-          <Button variant="secondary" className="px-2" disabled={index === count - 1} onClick={() => step(1)}>
+          <Button
+            variant="secondary"
+            className="px-2"
+            disabled={index === count - 1}
+            onClick={() => step(1)}
+          >
             Next
           </Button>
           <Button variant="secondary" className="px-2" onClick={onClose}>
@@ -400,8 +449,12 @@ function Viewer({
       </div>
       <div className="flex min-h-0 flex-1 items-center justify-center px-2 pb-8">
         {!url ? <p className="text-sm">Opening…</p> : null}
-        {url && kind === "picture" ? <img src={url} alt="" className="max-h-full max-w-full object-contain" /> : null}
-        {url && kind === "video" ? <video src={url} controls playsInline className="max-h-full max-w-full" /> : null}
+        {url && kind === "picture" ? (
+          <img src={url} alt="" className="max-h-full max-w-full object-contain" />
+        ) : null}
+        {url && kind === "video" ? (
+          <video src={url} controls playsInline className="max-h-full max-w-full" />
+        ) : null}
       </div>
       {kind === "video" && onEdit ? (
         <form
@@ -422,7 +475,11 @@ function Viewer({
               onChange={(event) => onEditNote?.(event.target.value)}
             />
           </label>
-          <button type="submit" disabled={editing} className="min-h-11 rounded-md bg-card px-3 text-sm font-medium text-ink">
+          <button
+            type="submit"
+            disabled={editing}
+            className="min-h-11 rounded-md bg-card px-3 text-sm font-medium text-ink"
+          >
             {editing ? "Starting" : "Edit"}
           </button>
         </form>

@@ -31,7 +31,17 @@ export function Choice({
   );
 }
 
-export function Switch({ label, note, on, onToggle }: { label: string; note?: string; on: boolean; onToggle: () => void }) {
+export function Switch({
+  label,
+  note,
+  on,
+  onToggle,
+}: {
+  label: string;
+  note?: string;
+  on: boolean;
+  onToggle: () => void;
+}) {
   return (
     <button
       type="button"
@@ -44,7 +54,12 @@ export function Switch({ label, note, on, onToggle }: { label: string; note?: st
         <span className="block text-sm font-semibold">{label}</span>
         {note ? <span className="block text-[13px] leading-[18px] text-muted">{note}</span> : null}
       </span>
-      <span className={cn("flex h-7 w-12 shrink-0 items-center rounded-full p-[3px]", on ? "justify-end bg-ink" : "justify-start bg-[#8a8a8a]")}>
+      <span
+        className={cn(
+          "flex h-7 w-12 shrink-0 items-center rounded-full p-[3px]",
+          on ? "justify-end bg-ink" : "justify-start bg-[#8a8a8a]",
+        )}
+      >
         <span className="block size-[22px] rounded-full bg-card" />
       </span>
     </button>
@@ -52,7 +67,15 @@ export function Switch({ label, note, on, onToggle }: { label: string; note?: st
 }
 
 /** One closed row in a card. The status line says what is set without opening it. */
-export function Fold({ title, status, children }: { title: string; status: string; children: ReactNode }) {
+export function Fold({
+  title,
+  status,
+  children,
+}: {
+  title: string;
+  status: string;
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div className="border-t border-line first:border-t-0">
@@ -64,11 +87,18 @@ export function Fold({ title, status, children }: { title: string; status: strin
       >
         <span className="min-w-0">
           <span className="block text-base font-semibold leading-5">{title}</span>
-          <span className={cn("block truncate text-[13px] leading-[18px]", status ? "font-semibold text-ink" : "text-muted")}>
+          <span
+            className={cn(
+              "block truncate text-[13px] leading-[18px]",
+              status ? "font-semibold text-ink" : "text-muted",
+            )}
+          >
             {status || "Not set"}
           </span>
         </span>
-        <span className={cn("transition-transform motion-reduce:transition-none", open && "rotate-180")}>
+        <span
+          className={cn("transition-transform motion-reduce:transition-none", open && "rotate-180")}
+        >
           <DownIcon />
         </span>
       </button>
@@ -170,20 +200,37 @@ function useEscape(onClose: () => void) {
   }, []);
 }
 
-export function Sheet({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+export function Sheet({
+  title,
+  children,
+  onClose,
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+}) {
   useEscape(onClose);
   return createPortal(
-    <div className="fixed inset-0 z-40 flex flex-col justify-end bg-black/55" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-40 flex flex-col justify-end bg-black/55 md:justify-center"
+      onClick={onClose}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="mx-auto max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-t-[20px] bg-card px-[18px] pb-[calc(24px+env(safe-area-inset-bottom))] pt-3.5"
+        className="mx-auto max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-t-[20px] bg-card px-[18px] pb-[calc(24px+env(safe-area-inset-bottom))] pt-3.5 md:max-w-md md:rounded-[20px]"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="mb-3 flex items-center justify-between">
           <h2 className="px-1 text-xl font-bold">{title}</h2>
-          <button type="button" autoFocus aria-label="Close" onClick={onClose} className="flex size-11 items-center justify-center rounded-md hover:bg-paper-2">
+          <button
+            type="button"
+            autoFocus
+            aria-label="Close"
+            onClick={onClose}
+            className="flex size-11 items-center justify-center rounded-md hover:bg-paper-2"
+          >
             <CrossIcon size={22} />
           </button>
         </div>
@@ -212,14 +259,28 @@ export function ConfirmBox({
   useEscape(onKeep);
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-6">
-      <div role="alertdialog" aria-modal="true" aria-label={title} className="w-full max-w-sm rounded-[18px] bg-card p-5">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={title}
+        className="w-full max-w-sm rounded-[18px] bg-card p-5"
+      >
         <h2 className="text-xl font-bold leading-[26px]">{title}</h2>
         <p className="mt-2 text-sm leading-5 text-ink-soft">{body}</p>
         <div className="mt-5 grid grid-cols-2 gap-2.5">
-          <button type="button" autoFocus onClick={onKeep} className="min-h-12 rounded-md border border-[#b8b8b8] text-[15px] font-semibold hover:bg-paper-2">
+          <button
+            type="button"
+            autoFocus
+            onClick={onKeep}
+            className="min-h-12 rounded-md border border-[#b8b8b8] text-[15px] font-semibold hover:bg-paper-2"
+          >
             {keep}
           </button>
-          <button type="button" onClick={onConfirm} className="min-h-12 rounded-md bg-danger text-[15px] font-semibold text-card">
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="min-h-12 rounded-md bg-danger text-[15px] font-semibold text-card"
+          >
             {confirm}
           </button>
         </div>
@@ -246,37 +307,68 @@ export function Lightbox({
   onClose: () => void;
 }) {
   useEscape(onClose);
-  const arrow = "absolute top-1/2 -mt-[22px] flex size-11 items-center justify-center rounded-full bg-card text-ink";
+  const arrow =
+    "absolute top-1/2 -mt-[22px] flex size-11 items-center justify-center rounded-full bg-card text-ink";
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-label={label} className="fixed inset-0 z-40 flex flex-col justify-center gap-3 bg-ink px-[18px] text-card">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      className="fixed inset-0 z-40 flex flex-col justify-center gap-3 bg-ink px-[18px] text-card"
+    >
       <div className="mx-auto flex w-full max-w-xl items-center justify-between">
         <span aria-live="polite" className="text-base font-semibold">
           {label} {index + 1} of {blobIds.length}
         </span>
-        <button type="button" autoFocus aria-label="Close" onClick={onClose} className="flex size-11 items-center justify-center">
+        <button
+          type="button"
+          autoFocus
+          aria-label="Close"
+          onClick={onClose}
+          className="flex size-11 items-center justify-center"
+        >
           <CrossIcon />
         </button>
       </div>
       <div className="relative mx-auto flex h-[62vh] w-full max-w-xl items-center justify-center">
-        <BlobImage blobId={blobIds[index]} alt={`${label} ${index + 1}`} className="max-h-full min-h-40 w-full rounded-lg bg-transparent object-contain" />
+        <BlobImage
+          blobId={blobIds[index]}
+          alt={`${label} ${index + 1}`}
+          className="max-h-full min-h-40 w-full rounded-lg bg-transparent object-contain"
+        />
         {index > 0 ? (
-          <button type="button" aria-label="Previous" className={cn(arrow, "left-2")} onClick={() => onIndex(index - 1)}>
+          <button
+            type="button"
+            aria-label="Previous"
+            className={cn(arrow, "left-2")}
+            onClick={() => onIndex(index - 1)}
+          >
             <BackIcon />
           </button>
         ) : null}
         {index < blobIds.length - 1 ? (
-          <button type="button" aria-label="Next" className={cn(arrow, "right-2")} onClick={() => onIndex(index + 1)}>
+          <button
+            type="button"
+            aria-label="Next"
+            className={cn(arrow, "right-2")}
+            onClick={() => onIndex(index + 1)}
+          >
             <NextIcon />
           </button>
         ) : null}
       </div>
-      {children ? <div className="mx-auto grid w-full max-w-xl auto-cols-fr grid-flow-col gap-2">{children}</div> : null}
+      {children ? (
+        <div className="mx-auto grid w-full max-w-xl auto-cols-fr grid-flow-col gap-2">
+          {children}
+        </div>
+      ) : null}
     </div>,
     document.body,
   );
 }
 
-export const lightboxButton = "min-h-12 rounded-md border border-card px-3 text-[15px] font-semibold text-card";
+export const lightboxButton =
+  "min-h-12 rounded-md border border-card px-3 text-[15px] font-semibold text-card";
 
 /**
  * Hides an item at once and removes it for real five seconds later, so there is time to undo.
@@ -324,9 +416,16 @@ export function useUndo(commit: (id: string) => void | Promise<void>) {
 
 export function UndoBar({ text, onUndo }: { text: string; onUndo: () => void }) {
   return createPortal(
-    <div role="status" className="fixed inset-x-[18px] bottom-[calc(156px+env(safe-area-inset-bottom))] z-50 mx-auto flex min-h-12 max-w-xl items-center justify-between rounded-md border border-ink-soft bg-ink pl-4 pr-1.5 text-sm font-semibold text-card md:bottom-24">
+    <div
+      role="status"
+      className="fixed inset-x-[18px] bottom-[calc(156px+env(safe-area-inset-bottom))] z-50 mx-auto flex min-h-12 max-w-xl items-center justify-between rounded-md border border-ink-soft bg-ink pl-4 pr-1.5 text-sm font-semibold text-card md:bottom-24"
+    >
       <span>{text}</span>
-      <button type="button" onClick={onUndo} className="min-h-11 px-3 font-bold underline underline-offset-4">
+      <button
+        type="button"
+        onClick={onUndo}
+        className="min-h-11 px-3 font-bold underline underline-offset-4"
+      >
         Undo
       </button>
     </div>,

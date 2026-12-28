@@ -47,7 +47,9 @@ export function LightPreview({
   }, [blobId]);
 
   if (!blobId) {
-    return <p className="mt-3 text-sm text-muted">Add a reference to preview the light on this phone.</p>;
+    return (
+      <p className="mt-3 text-sm text-muted">Add a reference to preview the light on this device.</p>
+    );
   }
 
   const studioSrc = ratios[ratio] ?? frames.studio;
@@ -69,14 +71,21 @@ export function LightPreview({
               onClick={() => onPick(mode.id)}
               className={`overflow-hidden rounded-md border text-left ${on ? "border-ink" : "border-line"}`}
             >
-              {src ? <img src={src} alt="" className="aspect-[3/4] w-full object-cover" /> : <div className="aspect-[3/4] w-full bg-paper-2" />}
-              <span className={`block px-1.5 py-1 text-xs ${on ? "font-medium" : "text-muted"}`}>{mode.label}</span>
+              {src ? (
+                <img src={src} alt="" className="aspect-[3/4] w-full object-cover" />
+              ) : (
+                <div className="aspect-[3/4] w-full bg-paper-2" />
+              )}
+              <span className={`block px-1.5 py-1 text-xs ${on ? "font-medium" : "text-muted"}`}>
+                {mode.label}
+              </span>
             </button>
           );
         })}
       </div>
       <p className="mb-2 mt-4 text-xs leading-relaxed text-faint">
-        Lighting ratios, key to fill. 1:1 is flat. 8:1 leaves the shadow side deep. Tap one to shoot studio light at that contrast.
+        Lighting ratios, key to fill. 1:1 is flat. 8:1 leaves the shadow side deep. Tap one to shoot
+        studio light at that contrast.
       </p>
       <div className="grid grid-cols-4 gap-2">
         {LIGHT_RATIOS.map((item) => {
@@ -90,7 +99,11 @@ export function LightPreview({
               onClick={() => onRatio(item.id)}
               className={`overflow-hidden rounded-md border text-left ${on ? "border-ink" : "border-line"}`}
             >
-              {src ? <img src={src} alt="" className="aspect-[3/4] w-full object-cover" /> : <div className="aspect-[3/4] w-full bg-paper-2" />}
+              {src ? (
+                <img src={src} alt="" className="aspect-[3/4] w-full object-cover" />
+              ) : (
+                <div className="aspect-[3/4] w-full bg-paper-2" />
+              )}
               <span className={`block px-1 py-1 text-xs ${on ? "font-medium" : "text-muted"}`}>
                 {item.label}
                 <span className="block text-[10px]">{item.note}</span>
@@ -103,7 +116,12 @@ export function LightPreview({
   );
 }
 
-async function gradeSet(blob: Blob): Promise<{ modes: Partial<Record<LightMode, string>>; ratios: Partial<Record<LightRatio, string>> }> {
+async function gradeSet(
+  blob: Blob,
+): Promise<{
+  modes: Partial<Record<LightMode, string>>;
+  ratios: Partial<Record<LightRatio, string>>;
+}> {
   const bitmap = await createImageBitmap(blob);
   try {
     const edge = 220;
@@ -160,7 +178,8 @@ function lightAt(
   ratio: LightRatio,
 ): { gain: number; lift: number; flatten: number; tint: number[] } {
   if (mode === "studio") {
-    const fillWeight = ratio === "1:1" ? 0.5 : ratio === "2:1" ? 0.26 : ratio === "4:1" ? 0.13 : 0.04;
+    const fillWeight =
+      ratio === "1:1" ? 0.5 : ratio === "2:1" ? 0.26 : ratio === "4:1" ? 0.13 : 0.04;
     const keyWeight = ratio === "8:1" ? 0.7 : 0.48;
     const key = Math.exp(-(((x - 0.22) ** 2 + (y - 0.16) ** 2) / 0.16));
     const fill = Math.exp(-(((x - 0.84) ** 2 + (y - 0.62) ** 2) / 0.42));

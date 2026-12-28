@@ -17,11 +17,7 @@ function summary(persona: Persona): string {
   const faces = photosOf(persona, "face").length;
   const bodies = photosOf(persona, "body").length;
   if (!faces && !bodies) return "No photos yet";
-  return [
-    `${faces} face`,
-    `${bodies} body`,
-    persona.voices.length ? "Voice" : "",
-  ]
+  return [`${faces} face`, `${bodies} body`, persona.voices.length ? "Voice" : ""]
     .filter(Boolean)
     .join(" · ");
 }
@@ -54,7 +50,10 @@ function PeoplePage() {
 
   return (
     <>
-      <PageTitle title="People, made reusable." lede="Save someone once, then use them in any shoot." />
+      <PageTitle
+        title="People, made reusable."
+        lede="Save someone once, then use them in any shoot."
+      />
       <div className="mb-5 flex justify-end">
         <Button onClick={() => setAdding(true)}>
           <PlusIcon />
@@ -71,7 +70,7 @@ function PeoplePage() {
           </p>
         </div>
       ) : null}
-      <ul className="grid gap-2">
+      <ul className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
         {personas.map((persona) => {
           const report = matchReport(persona);
           return (
@@ -81,10 +80,18 @@ function PeoplePage() {
                 params={{ personaId: persona.id }}
                 className="flex min-h-24 items-center gap-3.5 rounded-lg border border-line bg-card p-3.5 hover:bg-paper-2"
               >
-                <BlobImage blobId={coverBlobId(persona)} alt="" className="size-16 shrink-0 rounded-full" />
+                <BlobImage
+                  blobId={coverBlobId(persona)}
+                  alt=""
+                  className="size-16 shrink-0 rounded-full"
+                />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-base font-semibold leading-5">{persona.name}</span>
-                  <span className="block truncate text-[13px] leading-[18px] text-muted">{summary(persona)}</span>
+                  <span className="block truncate text-base font-semibold leading-5">
+                    {persona.name}
+                  </span>
+                  <span className="block truncate text-[13px] leading-[18px] text-muted">
+                    {summary(persona)}
+                  </span>
                   {persona.photos.length ? (
                     <span className="mt-1 block truncate text-xs font-semibold leading-4 text-muted">
                       LIKENESS: FACE {report.face}% · BODY {report.body}%
@@ -129,7 +136,7 @@ function PeoplePage() {
               </p>
             ) : null}
             <p className="my-3 text-[13px] leading-[18px] text-muted">
-              Only add adults who agreed to be photographed. Everything stays on this phone.
+              Only add adults who agreed to be photographed. Everything stays on this device.
             </p>
             <Button type="submit" full disabled={busy}>
               {busy ? "Starting" : "Continue"}

@@ -8,12 +8,39 @@ import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
 import { getBlob, putBlob, deleteBlob } from "@/lib/take/db";
-import { beginClip, editClip, fetchInstagram, pullImage, pullPublicImage, readClip } from "@/lib/take/functions";
-import { blobToApiDataUrl, blobToDataUrl, coverOverridePerson, cropHead, dataUrlToBlob, downloadBlob, fileToJpegBlob } from "@/lib/take/images";
+import {
+  beginClip,
+  editClip,
+  fetchInstagram,
+  pullImage,
+  pullPublicImage,
+  readClip,
+} from "@/lib/take/functions";
+import {
+  blobToApiDataUrl,
+  blobToDataUrl,
+  coverOverridePerson,
+  cropHead,
+  dataUrlToBlob,
+  downloadBlob,
+  fileToJpegBlob,
+} from "@/lib/take/images";
 import { instagramTarget } from "@/lib/take/ig-parse";
 import { useStudio } from "@/lib/take/store";
 import { clipStacks, loadClips, saveClips, type Clip } from "@/lib/take/clips";
-import { emptyCostume, emptyOverrides, photosOf, versionName, nextVersion, bodySizeLine, viewScore, VOICE_TONES, type PersonaCostume, type SceneOverride, type VoiceTone } from "@/lib/take/types";
+import {
+  emptyCostume,
+  emptyOverrides,
+  photosOf,
+  versionName,
+  nextVersion,
+  bodySizeLine,
+  viewScore,
+  VOICE_TONES,
+  type PersonaCostume,
+  type SceneOverride,
+  type VoiceTone,
+} from "@/lib/take/types";
 
 export const Route = createFileRoute("/video")({
   component: VideoPage,
@@ -28,7 +55,11 @@ function readTable(raw: string): string {
     .filter(Boolean)
     .map((line) => {
       if (line.includes("\t")) return line.split("\t").map((cell) => cell.trim());
-      if (line.includes("|")) return line.split("|").map((cell) => cell.trim()).filter(Boolean);
+      if (line.includes("|"))
+        return line
+          .split("|")
+          .map((cell) => cell.trim())
+          .filter(Boolean);
       return [line];
     })
     .filter((row) => !row.every((cell) => /^[-:]+$/.test(cell)));
@@ -122,7 +153,8 @@ function VideoPage() {
       const next = current.map((clip) => {
         if (clip.id !== id) return clip;
         if (clip.status === "stopped" && patch.status !== "stopped") return clip;
-        if (clip.status === "paused" && (patch.status === "ready" || patch.status === "error")) return clip;
+        if (clip.status === "paused" && (patch.status === "ready" || patch.status === "error"))
+          return clip;
         return { ...clip, ...patch };
       });
       saveClips(next);
@@ -149,14 +181,18 @@ function VideoPage() {
     if (!clip.blobId) return null;
     const blob = await getBlob(clip.blobId);
     if (!blob) return null;
-    const safe = clip.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "clip";
+    const safe =
+      clip.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "clip";
     return new File([blob], `studio-${safe}.mp4`, { type: blob.type || "video/mp4" });
   }
 
   async function downloadClip(clip: Clip) {
     const file = await fileFor(clip);
     if (!file) {
-      setError("That clip isn’t on this phone.");
+      setError("That clip isn’t on this device.");
       return;
     }
     downloadBlob(file, file.name);
@@ -168,7 +204,7 @@ function VideoPage() {
     setNotice("");
     const file = await fileFor(clip);
     if (!file) {
-      setError("That clip isn’t on this phone.");
+      setError("That clip isn’t on this device.");
       return;
     }
     try {
@@ -192,7 +228,7 @@ function VideoPage() {
       return;
     }
     if (!clip.blobId) {
-      setError("That clip isn’t on this phone.");
+      setError("That clip isn’t on this device.");
       return;
     }
     setEditing(clip.id);
@@ -201,7 +237,7 @@ function VideoPage() {
     try {
       const blob = await getBlob(clip.blobId);
       if (!blob) {
-        setError("That clip isn’t on this phone.");
+        setError("That clip isn’t on this device.");
         return;
       }
       if (blob.size > 8_000_000) {
@@ -227,7 +263,9 @@ function VideoPage() {
         startedAt: Date.now(),
         frozenMs: 0,
         stackId: clip.stackId || clip.id,
-        version: nextVersion(clips.filter((item) => (item.stackId || item.id) === (clip.stackId || clip.id))),
+        version: nextVersion(
+          clips.filter((item) => (item.stackId || item.id) === (clip.stackId || clip.id)),
+        ),
       };
       setClips((current) => {
         const saved = [next, ...current].slice(0, 24);
@@ -262,13 +300,22 @@ function VideoPage() {
       const previous = costumes.find((item) => item.personaId === personaId)?.blobId;
       if (previous) await deleteBlob(previous);
       setCostumes((current) => {
-        const existing = current.find((item) => item.personaId === personaId) ?? emptyCostume(personaId);
-        return [...current.filter((item) => item.personaId !== personaId), { ...existing, enabled: true, blobId, sourceUrl: sourceUrl || existing.sourceUrl }];
+        const existing =
+          current.find((item) => item.personaId === personaId) ?? emptyCostume(personaId);
+        return [
+          ...current.filter((item) => item.personaId !== personaId),
+          { ...existing, enabled: true, blobId, sourceUrl: sourceUrl || existing.sourceUrl },
+        ];
       });
       return;
     }
     if (environment.blobId) await deleteBlob(environment.blobId);
-    setEnvironment((current) => ({ ...current, enabled: true, blobId, sourceUrl: sourceUrl || current.sourceUrl }));
+    setEnvironment((current) => ({
+      ...current,
+      enabled: true,
+      blobId,
+      sourceUrl: sourceUrl || current.sourceUrl,
+    }));
   }
 
   async function saveActFile(id: string, list: FileList | null) {
@@ -288,7 +335,9 @@ function VideoPage() {
       const previous = costumes.find((item) => item.personaId === personaId);
       if (previous?.blobId) await deleteBlob(previous.blobId);
       setCostumes((current) =>
-        current.map((item) => (item.personaId === personaId ? { ...item, blobId: null, sourceUrl: "" } : item)),
+        current.map((item) =>
+          item.personaId === personaId ? { ...item, blobId: null, sourceUrl: "" } : item,
+        ),
       );
       return;
     }
@@ -371,7 +420,10 @@ function VideoPage() {
     if (mode === "act") {
       const people = personas.filter((person) => personaIds.includes(person.id));
       const first = people[0];
-      const face = first ? (photosOf(first, "face").find((photo) => photo.id === first.coverPhotoId) ?? photosOf(first, "face")[0]) : null;
+      const face = first
+        ? (photosOf(first, "face").find((photo) => photo.id === first.coverPhotoId) ??
+          photosOf(first, "face")[0])
+        : null;
       if (!first || !face) {
         setError("Choose a person who has a face photo.");
         return;
@@ -384,7 +436,8 @@ function VideoPage() {
       endImage = null;
       const second = people[1];
       const secondFace = second
-        ? (photosOf(second, "face").find((photo) => photo.id === second.coverPhotoId) ?? photosOf(second, "face")[0])
+        ? (photosOf(second, "face").find((photo) => photo.id === second.coverPhotoId) ??
+          photosOf(second, "face")[0])
         : null;
       if (second && !secondFace) {
         setError(`Add a face photo for ${second.name}.`);
@@ -392,7 +445,9 @@ function VideoPage() {
       }
       const missingBody = people.find((person) => !photosOf(person, "body")[0]);
       if (missingBody) {
-        setError(`Add a clothed body photo for ${missingBody.name}. The body shape is taken from that photo.`);
+        setError(
+          `Add a clothed body photo for ${missingBody.name}. The body shape is taken from that photo.`,
+        );
         return;
       }
       prompt = [description.trim(), readTable(table)].filter(Boolean).join(" ");
@@ -400,8 +455,9 @@ function VideoPage() {
       setError("Choose a start picture.");
       return;
     } else {
-      prompt = [motion.trim(), description.trim(), readTable(table)].filter(Boolean).join(" ")
-        || "A short natural movement, as if the camera kept rolling for a few seconds. Same person, same clothes, same place.";
+      prompt =
+        [motion.trim(), description.trim(), readTable(table)].filter(Boolean).join(" ") ||
+        "A short natural movement, as if the camera kept rolling for a few seconds. Same person, same clothes, same place.";
     }
     if (!imageId) {
       setError("Choose a start photograph.");
@@ -409,7 +465,8 @@ function VideoPage() {
     }
     const people = personas.filter((person) => personaIds.includes(person.id));
     const voices = (mode === "act" ? people : personas).flatMap((person) => person.voices ?? []);
-    const voice = voices.find((item) => item.id === voiceId) ?? voices.find((item) => item.isDefault);
+    const voice =
+      voices.find((item) => item.id === voiceId) ?? voices.find((item) => item.isDefault);
     const spoken = [
       tone || voice ? `Tone of voice: ${tone || voice?.tone}.` : "",
       voice ? `Speak as the saved voice ${voice.name}.` : "",
@@ -419,11 +476,19 @@ function VideoPage() {
     prompt = `${prompt} ${spoken}`.trim();
     const references: string[] = [];
     const referenceLines: string[] = [];
-    async function addReference(blobId: string | null, what: string, options?: { hide?: boolean; crop?: boolean }) {
+    async function addReference(
+      blobId: string | null,
+      what: string,
+      options?: { hide?: boolean; crop?: boolean },
+    ) {
       if (!blobId || references.length >= 4) return false;
       const blob = await getBlob(blobId);
       if (!blob) return false;
-      const prepared = options?.crop ? await cropHead(blob) : options?.hide ? await coverOverridePerson(blob) : blob;
+      const prepared = options?.crop
+        ? await cropHead(blob)
+        : options?.hide
+          ? await coverOverridePerson(blob)
+          : blob;
       references.push(await blobToApiDataUrl(prepared));
       referenceLines.push(`Reference picture ${references.length} is ${what}.`);
       return true;
@@ -432,7 +497,9 @@ function VideoPage() {
       const queue: { blobId: string | null; what: string; hide?: boolean; crop?: boolean }[] = [];
       const second = people[1];
       if (second) {
-        const secondFace = photosOf(second, "face").find((photo) => photo.id === second.coverPhotoId) ?? photosOf(second, "face")[0];
+        const secondFace =
+          photosOf(second, "face").find((photo) => photo.id === second.coverPhotoId) ??
+          photosOf(second, "face")[0];
         queue.push({
           blobId: secondFace?.blobId ?? null,
           what: `${second.name}'s face only. Use this face for ${second.name} and nobody else`,
@@ -468,7 +535,9 @@ function VideoPage() {
         });
       }
       for (const person of people) {
-        for (const item of (person.defaults ?? []).filter((entry) => entry.enabled && entry.blobId)) {
+        for (const item of (person.defaults ?? []).filter(
+          (entry) => entry.enabled && entry.blobId,
+        )) {
           queue.push({
             blobId: item.blobId,
             what: `${person.name}'s ${item.name} only. Do not copy a face or a body`,
@@ -505,7 +574,15 @@ function VideoPage() {
         })
         .filter(Boolean)
         .join(" ");
-      prompt = [faceLine, placeLine, dress, prompt, sizes, referenceLines.join(" "), "Show them in the scene. The start photograph is a face, not the place and not the clothes."]
+      prompt = [
+        faceLine,
+        placeLine,
+        dress,
+        prompt,
+        sizes,
+        referenceLines.join(" "),
+        "Show them in the scene. The start photograph is a face, not the place and not the clothes.",
+      ]
         .filter(Boolean)
         .join(" ")
         .slice(0, 1100);
@@ -515,7 +592,9 @@ function VideoPage() {
       prompt += ` Product, exactly as in the product photograph: ${use} Keep its shape, label, and color.`;
       if (references.length < 4) {
         references.push(await blobToApiDataUrl(productBlob));
-        referenceLines.push(`Reference picture ${references.length} is the product. Keep its shape, label, and color.`);
+        referenceLines.push(
+          `Reference picture ${references.length} is the product. Keep its shape, label, and color.`,
+        );
       }
     } else if (productNote.trim()) {
       prompt += ` Product: ${productNote.trim()}`;
@@ -524,7 +603,7 @@ function VideoPage() {
     prompt = prompt.slice(0, 1200);
     const startBlob = await getBlob(imageId);
     if (!startBlob) {
-      setError("That photograph isn’t on this phone.");
+      setError("That photograph isn’t on this device.");
       return;
     }
     setBusy(true);
@@ -571,387 +650,457 @@ function VideoPage() {
 
   return (
     <>
-      <PageTitle title="Prepare your clip." lede="Set the pictures, the scene and how it should sound." />
-      <Label>01 Create</Label>
-      <div className="mb-5 grid grid-cols-2 gap-2">
-        <Choice on={false} onClick={() => void navigate({ to: "/shoot" })}>
-          Image
-        </Choice>
-        <Choice on onClick={() => undefined}>
-          Video
-        </Choice>
-      </div>
-      <Label>02 Make video from</Label>
-      <div className="mb-5 grid grid-cols-2 gap-2.5">
-        {(
-          [
-            ["frames", "Start and end", "Two pictures"],
-            ["act", "Models", "One or two people"],
-          ] as const
-        ).map(([id, title, note]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={mode === id}
-            onClick={() => setMode(id)}
-            className={`rounded-lg border bg-card p-3 text-left ${mode === id ? "border-ink ring-[1.5px] ring-ink" : "border-line"}`}
-          >
-            <span className="block text-[15px] font-semibold leading-5">{title}</span>
-            <span className="block text-[13px] leading-[18px] text-muted">{note}</span>
-          </button>
-        ))}
-      </div>
-      <Label>{mode === "frames" ? "03 Frames" : "03 Models"}</Label>
+      <PageTitle
+        title="Prepare your clip."
+        lede="Set the pictures, the scene and how it should sound."
+      />
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-8">
+        <div>
+          <Label>01 Create</Label>
+          <div className="mb-5 grid grid-cols-2 gap-2">
+            <Choice on={false} onClick={() => void navigate({ to: "/shoot" })}>
+              Image
+            </Choice>
+            <Choice on onClick={() => undefined}>
+              Video
+            </Choice>
+          </div>
+          <Label>02 Make video from</Label>
+          <div className="mb-5 grid grid-cols-2 gap-2.5">
+            {(
+              [
+                ["frames", "Start and end", "Two pictures"],
+                ["act", "Models", "One or two people"],
+              ] as const
+            ).map(([id, title, note]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={mode === id}
+                onClick={() => setMode(id)}
+                className={`rounded-lg border bg-card p-3 text-left ${mode === id ? "border-ink ring-[1.5px] ring-ink" : "border-line"}`}
+              >
+                <span className="block text-[15px] font-semibold leading-5">{title}</span>
+                <span className="block text-[13px] leading-[18px] text-muted">{note}</span>
+              </button>
+            ))}
+          </div>
+          <Label>{mode === "frames" ? "03 Frames" : "03 Models"}</Label>
 
-      {mode === "frames" ? (
-        <section className="mb-6">
-          <p className="mb-3 text-sm leading-relaxed text-muted">
-            Tap Start or End, then choose a photo. The clip moves from the first to the second.
-          </p>
-          <div className="grid grid-cols-2 gap-3">
-            <FrameSlot
-              label="Start"
-              blobId={startId}
-              onOpen={() => setSlot("start")}
-              onClear={() => setStartId(null)}
-            />
-            <FrameSlot
-              label="End"
-              blobId={endId}
-              onOpen={() => setSlot("end")}
-              onClear={() => setEndId(null)}
-            />
-          </div>
-          {slot ? (
-            <div className="mt-4">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <p className="text-sm font-medium">Choose the {slot}</p>
-                <Button variant="ghost" className="px-2" onClick={() => setSlot(null)}>
-                  Close
-                </Button>
+          {mode === "frames" ? (
+            <section className="mb-6">
+              <p className="mb-3 text-sm leading-relaxed text-muted">
+                Tap Start or End, then choose a photo. The clip moves from the first to the second.
+              </p>
+              <div className="grid max-w-sm grid-cols-2 gap-3">
+                <FrameSlot
+                  label="Start"
+                  blobId={startId}
+                  onOpen={() => setSlot("start")}
+                  onClear={() => setStartId(null)}
+                />
+                <FrameSlot
+                  label="End"
+                  blobId={endId}
+                  onOpen={() => setSlot("end")}
+                  onClear={() => setEndId(null)}
+                />
               </div>
-              {frames.length === 0 ? (
-                <p className="text-sm text-muted">Shoot some photos first. They show up here.</p>
-              ) : (
-                <ul className="grid grid-cols-3 gap-2">
-                  {frames.map((frame) => {
-                    if (!frame.blobId) return null;
-                    const blobId = frame.blobId;
-                    const on = blobId === (slot === "start" ? startId : endId);
-                    return (
-                      <li key={frame.id}>
-                        <button
-                          type="button"
-                          aria-pressed={on}
-                          onClick={() => chooseFrame(blobId)}
-                          className={`block w-full overflow-hidden rounded-md border text-left ${on ? "border-ink" : "border-line"}`}
-                        >
-                          <BlobImage blobId={blobId} alt="" className="aspect-[3/4] w-full object-cover" />
-                          <span className="block truncate px-1.5 py-1 text-xs">{frame.title}</span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+              {slot ? (
+                <div className="mt-4">
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <p className="text-sm font-medium">Choose the {slot}</p>
+                    <Button variant="ghost" className="px-2" onClick={() => setSlot(null)}>
+                      Close
+                    </Button>
+                  </div>
+                  {frames.length === 0 ? (
+                    <p className="text-sm text-muted">
+                      Shoot some photos first. They show up here.
+                    </p>
+                  ) : (
+                    <ul className="grid grid-cols-3 gap-2">
+                      {frames.map((frame) => {
+                        if (!frame.blobId) return null;
+                        const blobId = frame.blobId;
+                        const on = blobId === (slot === "start" ? startId : endId);
+                        return (
+                          <li key={frame.id}>
+                            <button
+                              type="button"
+                              aria-pressed={on}
+                              onClick={() => chooseFrame(blobId)}
+                              className={`block w-full overflow-hidden rounded-md border text-left ${on ? "border-ink" : "border-line"}`}
+                            >
+                              <BlobImage
+                                blobId={blobId}
+                                alt=""
+                                className="aspect-[3/4] w-full object-cover"
+                              />
+                              <span className="block truncate px-1.5 py-1 text-xs">
+                                {frame.title}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              ) : null}
+              <div className="mt-4">
+                <FieldLabel htmlFor="motion">Motion</FieldLabel>
+                <TextArea
+                  id="motion"
+                  value={motion}
+                  maxLength={400}
+                  placeholder="She turns toward the window and the pallu shifts."
+                  onChange={(event) => setMotion(event.target.value)}
+                />
+              </div>
+            </section>
+          ) : (
+            <section className="mb-6">
+              <p className="mb-3 text-sm leading-relaxed text-muted">
+                Choose one or two. Each needs a face and a body photo.
+              </p>
+              <ul className="mb-4 flex gap-2 overflow-x-auto">
+                {personas.map((person) => {
+                  const on = personaIds.includes(person.id);
+                  return (
+                    <li key={person.id}>
+                      <button
+                        type="button"
+                        aria-pressed={on}
+                        className={`min-h-11 rounded-full border px-3 text-sm ${on ? "border-ink bg-ink text-paper" : "border-line"}`}
+                        onClick={() =>
+                          setPersonaIds((current) =>
+                            current.includes(person.id)
+                              ? current.filter((id) => id !== person.id)
+                              : [...current, person.id].slice(0, 2),
+                          )
+                        }
+                      >
+                        {person.name}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              <ActLook
+                people={personas.filter((person) => personaIds.includes(person.id))}
+                environment={environment}
+                costumes={costumes}
+                links={overrideLinks}
+                linking={linkingPart}
+                onEnvironment={setEnvironment}
+                onCostume={(personaId, patch) =>
+                  setCostumes((current) => {
+                    const existing =
+                      current.find((item) => item.personaId === personaId) ??
+                      emptyCostume(personaId);
+                    return [
+                      ...current.filter((item) => item.personaId !== personaId),
+                      { ...existing, ...patch },
+                    ];
+                  })
+                }
+                onLinkChange={(id, value) =>
+                  setOverrideLinks((current) => ({ ...current, [id]: value }))
+                }
+                onFiles={(id, files) => void saveActFile(id, files)}
+                onRemove={(id) => void clearActImage(id)}
+                onLink={(id, event) => void readActLink(id, event)}
+              />
+            </section>
+          )}
+
+          <div className="mb-4">
+            <Label side="Optional">04 Product or props</Label>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => productRef.current?.click()}
+                onPaste={(event) => {
+                  const file = [...event.clipboardData.files].find((item) =>
+                    item.type.startsWith("image/"),
+                  );
+                  if (!file) return;
+                  event.preventDefault();
+                  setProduct(file);
+                }}
+                className="flex size-28 shrink-0 items-center justify-center overflow-hidden rounded-md border border-dashed border-line bg-paper-2 text-center text-sm text-muted"
+              >
+                {productUrl ? (
+                  <img src={productUrl} alt="" className="size-full object-cover" />
+                ) : (
+                  "Add product"
+                )}
+              </button>
+              <div className="min-w-0 flex-1">
+                <FieldLabel htmlFor="product-note">How it’s used</FieldLabel>
+                <TextArea
+                  id="product-note"
+                  value={productNote}
+                  maxLength={300}
+                  placeholder="She holds the bottle and turns the label to the camera."
+                  onChange={(event) => setProductNote(event.target.value)}
+                />
+              </div>
             </div>
-          ) : null}
-          <div className="mt-4">
-            <FieldLabel htmlFor="motion">Motion</FieldLabel>
+            <input
+              ref={productRef}
+              className="sr-only"
+              type="file"
+              accept="image/*"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) setProduct(file);
+                event.target.value = "";
+              }}
+            />
+            {productUrl ? (
+              <Button
+                variant="ghost"
+                className="mt-2 px-2"
+                onClick={() => {
+                  if (productUrl) URL.revokeObjectURL(productUrl);
+                  setProductUrl(null);
+                  setProductBlob(null);
+                }}
+              >
+                Remove product
+              </Button>
+            ) : null}
+          </div>
+          <div className="mb-4">
+            <Label>05 Scene</Label>
             <TextArea
-              id="motion"
-              value={motion}
-              maxLength={400}
-              placeholder="She turns toward the window and the pallu shifts."
-              onChange={(event) => setMotion(event.target.value)}
+              id="description"
+              aria-label="Describe the scene"
+              value={description}
+              maxLength={500}
+              placeholder="Describe the scene and what happens in it"
+              onChange={(event) => setDescription(event.target.value)}
             />
           </div>
-        </section>
-      ) : (
-        <section className="mb-6">
-          <p className="mb-3 text-sm leading-relaxed text-muted">
-            Choose one or two. Each needs a face and a body photo.
-          </p>
-          <ul className="mb-4 flex gap-2 overflow-x-auto">
-            {personas.map((person) => {
-              const on = personaIds.includes(person.id);
+          <div className="mb-4">
+            <Label>06 Shot list</Label>
+            <p className="mb-2 px-1 text-[13px] leading-[18px] text-muted">
+              Paste rows from Excel: character, action, dialogue, camera.
+            </p>
+            <TextArea
+              id="table"
+              aria-label="Shot list"
+              value={table}
+              maxLength={1200}
+              placeholder={
+                "Character\tAction\tDialogue\tCamera\nRaji\tturns and laughs\tcome here\tslow push in"
+              }
+              onChange={(event) => setTable(event.target.value)}
+            />
+          </div>
+          <div className="mb-4">
+            <Label>07 Tone of voice</Label>
+            <div className="flex flex-wrap gap-2">
+              {VOICE_TONES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={tone === item.id}
+                  className={`min-h-11 rounded-full border px-3 text-sm ${tone === item.id ? "border-ink bg-ink text-paper" : "border-line"}`}
+                  onClick={() => setTone((current) => (current === item.id ? "" : item.id))}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <VoicePick
+            personas={
+              mode === "act"
+                ? personas.filter((person) => personaIds.includes(person.id))
+                : personas
+            }
+            voiceId={voiceId}
+            onPick={setVoiceId}
+          />
+          <div className="mb-4">
+            <FieldLabel htmlFor="clip-name">Name</FieldLabel>
+            <TextField
+              id="clip-name"
+              value={clipName}
+              maxLength={60}
+              placeholder="Window turn"
+              onChange={(event) => setClipName(event.target.value)}
+            />
+          </div>
+          <Label>08 Length</Label>
+          <div className="mb-5 grid grid-cols-2 gap-2">
+            <Choice on={duration === 6} onClick={() => setDuration(6)}>
+              6 sec
+            </Choice>
+            <Choice on={duration === 10} onClick={() => setDuration(10)}>
+              10 sec
+            </Choice>
+          </div>
+          <Button full disabled={busy} onClick={() => void make()}>
+            {busy ? "Starting" : `Shoot ${duration}-second clip`}
+          </Button>
+          {error ? (
+            <p role="alert" className="mt-3 text-sm leading-relaxed text-danger">
+              {error}
+            </p>
+          ) : null}
+          {notice ? <p className="mt-3 text-sm leading-relaxed text-muted">{notice}</p> : null}
+        </div>
+        <section className="mt-8 lg:mt-0">
+          <Label>Your clips</Label>
+          {clips.length === 0 ? <p className="text-sm text-muted">None yet.</p> : null}
+          <ul className="grid gap-4">
+            {clipStacks(clips).map((stack) => {
+              const key = stack[0]?.stackId || stack[0]?.id;
+              const stored = stackAt[key];
+              const index =
+                stored === undefined || stored < 0 || stored >= stack.length
+                  ? stack.length - 1
+                  : stored;
+              const clip = stack[index];
+              if (!clip) return null;
+              const show = (next: number) => setStackAt((current) => ({ ...current, [key]: next }));
               return (
-                <li key={person.id}>
-                  <button
-                    type="button"
-                    aria-pressed={on}
-                    className={`min-h-11 rounded-full border px-3 text-sm ${on ? "border-ink bg-ink text-paper" : "border-line"}`}
-                    onClick={() =>
-                      setPersonaIds((current) =>
-                        current.includes(person.id) ? current.filter((id) => id !== person.id) : [...current, person.id].slice(0, 2),
-                      )
-                    }
-                  >
-                    {person.name}
-                  </button>
+                <li
+                  key={key}
+                  className="rounded-lg border border-line bg-card p-3"
+                  onTouchStart={(event) => {
+                    event.currentTarget.dataset.x = String(event.changedTouches[0]?.clientX ?? 0);
+                  }}
+                  onTouchEnd={(event) => {
+                    const start = Number(event.currentTarget.dataset.x ?? 0);
+                    const dx = (event.changedTouches[0]?.clientX ?? 0) - start;
+                    if (dx > 48 && index > 0) show(index - 1);
+                    if (dx < -48 && index < stack.length - 1) show(index + 1);
+                  }}
+                >
+                  <div className="flex gap-3">
+                    <BlobImage
+                      blobId={clip.thumbId}
+                      alt=""
+                      className="size-20 shrink-0 rounded-md object-cover"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-medium">
+                        {clip.name}{" "}
+                        <span className="text-muted">{versionName(clip.version || index + 1)}</span>
+                      </p>
+                      <p className="text-sm text-muted">
+                        {clip.status === "making"
+                          ? "Rendering"
+                          : clip.status === "paused"
+                            ? "Paused"
+                            : clip.status === "stopped"
+                              ? "Stopped"
+                              : clip.status === "ready"
+                                ? "Ready"
+                                : "Failed"}
+                        {stack.length > 1 ? ` · ${index + 1} of ${stack.length}` : ""}
+                      </p>
+                    </div>
+                  </div>
+                  {stack.length > 1 ? (
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <Button
+                        variant="secondary"
+                        className="px-2"
+                        disabled={index === 0}
+                        onClick={() => show(index - 1)}
+                      >
+                        Previous
+                      </Button>
+                      <p className="text-sm tabular-nums text-muted">
+                        {versionName(clip.version || index + 1)}
+                      </p>
+                      <Button
+                        variant="secondary"
+                        className="px-2"
+                        disabled={index === stack.length - 1}
+                        onClick={() => show(index + 1)}
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  ) : null}
+                  {clip.status === "making" || clip.status === "paused" ? (
+                    <div className="mt-3">
+                      <ClipProgress
+                        startedAt={clip.startedAt}
+                        frozenMs={clip.frozenMs}
+                        paused={clip.status === "paused"}
+                      />
+                      <div className="mt-3 flex gap-2">
+                        {clip.status === "making" ? (
+                          <Button variant="secondary" onClick={() => pauseClip(clip)}>
+                            Pause
+                          </Button>
+                        ) : (
+                          <Button variant="secondary" onClick={() => resumeClip(clip)}>
+                            Resume
+                          </Button>
+                        )}
+                        <Button variant="secondary" onClick={() => stopClip(clip.id)}>
+                          Stop
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {clip.error ? <p className="mt-2 text-sm text-danger">{clip.error}</p> : null}
+                  {clip.status === "stopped" || clip.status === "error" ? (
+                    <Button variant="ghost" className="mt-2" onClick={() => void deleteClip(clip)}>
+                      Delete
+                    </Button>
+                  ) : null}
+                  {clip.status === "ready" && clip.blobId ? (
+                    <div className="mt-3">
+                      <ClipView blobId={clip.blobId} />
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <Button onClick={() => void postClip(clip)}>Share</Button>
+                        <Button variant="secondary" onClick={() => void downloadClip(clip)}>
+                          Download
+                        </Button>
+                        <Button variant="ghost" onClick={() => void deleteClip(clip)}>
+                          Delete
+                        </Button>
+                      </div>
+                      <div className="mt-3">
+                        <FieldLabel htmlFor={`edit-${clip.id}`}>Edit</FieldLabel>
+                        <TextArea
+                          id={`edit-${clip.id}`}
+                          value={editNotes[clip.id] ?? ""}
+                          maxLength={400}
+                          placeholder="Slow the turn. Keep the same person and the room."
+                          onChange={(event) =>
+                            setEditNotes((current) => ({
+                              ...current,
+                              [clip.id]: event.target.value,
+                            }))
+                          }
+                        />
+                        <Button
+                          className="mt-2"
+                          disabled={editing === clip.id}
+                          onClick={() => void reviseClip(clip)}
+                        >
+                          {editing === clip.id ? "Starting" : "Edit video"}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
                 </li>
               );
             })}
           </ul>
-          <ActLook
-            people={personas.filter((person) => personaIds.includes(person.id))}
-            environment={environment}
-            costumes={costumes}
-            links={overrideLinks}
-            linking={linkingPart}
-            onEnvironment={setEnvironment}
-            onCostume={(personaId, patch) =>
-              setCostumes((current) => {
-                const existing = current.find((item) => item.personaId === personaId) ?? emptyCostume(personaId);
-                return [...current.filter((item) => item.personaId !== personaId), { ...existing, ...patch }];
-              })
-            }
-            onLinkChange={(id, value) => setOverrideLinks((current) => ({ ...current, [id]: value }))}
-            onFiles={(id, files) => void saveActFile(id, files)}
-            onRemove={(id) => void clearActImage(id)}
-            onLink={(id, event) => void readActLink(id, event)}
-          />
         </section>
-      )}
-
-      <div className="mb-4">
-        <Label side="Optional">04 Product or props</Label>
-        <div className="flex gap-3">
-          <button
-            type="button"
-            onClick={() => productRef.current?.click()}
-            onPaste={(event) => {
-              const file = [...event.clipboardData.files].find((item) => item.type.startsWith("image/"));
-              if (!file) return;
-              event.preventDefault();
-              setProduct(file);
-            }}
-            className="flex size-28 shrink-0 items-center justify-center overflow-hidden rounded-md border border-dashed border-line bg-paper-2 text-center text-sm text-muted"
-          >
-            {productUrl ? <img src={productUrl} alt="" className="size-full object-cover" /> : "Add product"}
-          </button>
-          <div className="min-w-0 flex-1">
-            <FieldLabel htmlFor="product-note">How it’s used</FieldLabel>
-            <TextArea
-              id="product-note"
-              value={productNote}
-              maxLength={300}
-              placeholder="She holds the bottle and turns the label to the camera."
-              onChange={(event) => setProductNote(event.target.value)}
-            />
-          </div>
-        </div>
-        <input
-          ref={productRef}
-          className="sr-only"
-          type="file"
-          accept="image/*"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) setProduct(file);
-            event.target.value = "";
-          }}
-        />
-        {productUrl ? (
-          <Button
-            variant="ghost"
-            className="mt-2 px-2"
-            onClick={() => {
-              if (productUrl) URL.revokeObjectURL(productUrl);
-              setProductUrl(null);
-              setProductBlob(null);
-            }}
-          >
-            Remove product
-          </Button>
-        ) : null}
       </div>
-      <div className="mb-4">
-        <Label>05 Scene</Label>
-        <TextArea
-          id="description"
-          aria-label="Describe the scene"
-          value={description}
-          maxLength={500}
-          placeholder="Describe the scene and what happens in it"
-          onChange={(event) => setDescription(event.target.value)}
-        />
-      </div>
-      <div className="mb-4">
-        <Label>06 Shot list</Label>
-        <p className="mb-2 px-1 text-[13px] leading-[18px] text-muted">Paste rows from Excel: character, action, dialogue, camera.</p>
-        <TextArea
-          id="table"
-          aria-label="Shot list"
-          value={table}
-          maxLength={1200}
-          placeholder={"Character\tAction\tDialogue\tCamera\nRaji\tturns and laughs\tcome here\tslow push in"}
-          onChange={(event) => setTable(event.target.value)}
-        />
-      </div>
-      <div className="mb-4">
-        <Label>07 Tone of voice</Label>
-        <div className="flex flex-wrap gap-2">
-          {VOICE_TONES.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-pressed={tone === item.id}
-              className={`min-h-11 rounded-full border px-3 text-sm ${tone === item.id ? "border-ink bg-ink text-paper" : "border-line"}`}
-              onClick={() => setTone((current) => (current === item.id ? "" : item.id))}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <VoicePick
-        personas={mode === "act" ? personas.filter((person) => personaIds.includes(person.id)) : personas}
-        voiceId={voiceId}
-        onPick={setVoiceId}
-      />
-      <div className="mb-4">
-        <FieldLabel htmlFor="clip-name">Name</FieldLabel>
-        <TextField
-          id="clip-name"
-          value={clipName}
-          maxLength={60}
-          placeholder="Window turn"
-          onChange={(event) => setClipName(event.target.value)}
-        />
-      </div>
-      <Label>08 Length</Label>
-      <div className="mb-5 grid grid-cols-2 gap-2">
-        <Choice on={duration === 6} onClick={() => setDuration(6)}>
-          6 sec
-        </Choice>
-        <Choice on={duration === 10} onClick={() => setDuration(10)}>
-          10 sec
-        </Choice>
-      </div>
-      <Button full disabled={busy} onClick={() => void make()}>
-        {busy ? "Starting" : `Shoot ${duration}-second clip`}
-      </Button>
-      {error ? (
-        <p role="alert" className="mt-3 text-sm leading-relaxed text-danger">
-          {error}
-        </p>
-      ) : null}
-      {notice ? <p className="mt-3 text-sm leading-relaxed text-muted">{notice}</p> : null}
-
-      <section className="mt-8">
-        <Label>Your clips</Label>
-        {clips.length === 0 ? <p className="text-sm text-muted">None yet.</p> : null}
-        <ul className="grid gap-4">
-          {clipStacks(clips).map((stack) => {
-            const key = stack[0]?.stackId || stack[0]?.id;
-            const stored = stackAt[key];
-            const index = stored === undefined || stored < 0 || stored >= stack.length ? stack.length - 1 : stored;
-            const clip = stack[index];
-            if (!clip) return null;
-            const show = (next: number) => setStackAt((current) => ({ ...current, [key]: next }));
-            return (
-            <li
-              key={key}
-              className="rounded-lg border border-line bg-card p-3"
-              onTouchStart={(event) => {
-                event.currentTarget.dataset.x = String(event.changedTouches[0]?.clientX ?? 0);
-              }}
-              onTouchEnd={(event) => {
-                const start = Number(event.currentTarget.dataset.x ?? 0);
-                const dx = (event.changedTouches[0]?.clientX ?? 0) - start;
-                if (dx > 48 && index > 0) show(index - 1);
-                if (dx < -48 && index < stack.length - 1) show(index + 1);
-              }}
-            >
-              <div className="flex gap-3">
-                <BlobImage blobId={clip.thumbId} alt="" className="size-20 shrink-0 rounded-md object-cover" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium">
-                    {clip.name} <span className="text-muted">{versionName(clip.version || index + 1)}</span>
-                  </p>
-                  <p className="text-sm text-muted">
-                    {clip.status === "making"
-                      ? "Rendering"
-                      : clip.status === "paused"
-                        ? "Paused"
-                        : clip.status === "stopped"
-                          ? "Stopped"
-                          : clip.status === "ready"
-                            ? "Ready"
-                            : "Failed"}
-                    {stack.length > 1 ? ` · ${index + 1} of ${stack.length}` : ""}
-                  </p>
-                </div>
-              </div>
-              {stack.length > 1 ? (
-                <div className="mt-3 flex items-center justify-between gap-2">
-                  <Button variant="secondary" className="px-2" disabled={index === 0} onClick={() => show(index - 1)}>
-                    Previous
-                  </Button>
-                  <p className="text-sm tabular-nums text-muted">{versionName(clip.version || index + 1)}</p>
-                  <Button variant="secondary" className="px-2" disabled={index === stack.length - 1} onClick={() => show(index + 1)}>
-                    Next
-                  </Button>
-                </div>
-              ) : null}
-              {clip.status === "making" || clip.status === "paused" ? (
-                <div className="mt-3">
-                  <ClipProgress startedAt={clip.startedAt} frozenMs={clip.frozenMs} paused={clip.status === "paused"} />
-                  <div className="mt-3 flex gap-2">
-                    {clip.status === "making" ? (
-                      <Button variant="secondary" onClick={() => pauseClip(clip)}>
-                        Pause
-                      </Button>
-                    ) : (
-                      <Button variant="secondary" onClick={() => resumeClip(clip)}>
-                        Resume
-                      </Button>
-                    )}
-                    <Button variant="secondary" onClick={() => stopClip(clip.id)}>
-                      Stop
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-              {clip.error ? <p className="mt-2 text-sm text-danger">{clip.error}</p> : null}
-              {clip.status === "stopped" || clip.status === "error" ? (
-                <Button variant="ghost" className="mt-2" onClick={() => void deleteClip(clip)}>
-                  Delete
-                </Button>
-              ) : null}
-              {clip.status === "ready" && clip.blobId ? (
-                <div className="mt-3">
-                  <ClipView blobId={clip.blobId} />
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <Button onClick={() => void postClip(clip)}>Share</Button>
-                    <Button variant="secondary" onClick={() => void downloadClip(clip)}>
-                      Download
-                    </Button>
-                    <Button variant="ghost" onClick={() => void deleteClip(clip)}>
-                      Delete
-                    </Button>
-                  </div>
-                  <div className="mt-3">
-                    <FieldLabel htmlFor={`edit-${clip.id}`}>Edit</FieldLabel>
-                    <TextArea
-                      id={`edit-${clip.id}`}
-                      value={editNotes[clip.id] ?? ""}
-                      maxLength={400}
-                      placeholder="Slow the turn. Keep the same person and the room."
-                      onChange={(event) => setEditNotes((current) => ({ ...current, [clip.id]: event.target.value }))}
-                    />
-                    <Button className="mt-2" disabled={editing === clip.id} onClick={() => void reviseClip(clip)}>
-                      {editing === clip.id ? "Starting" : "Edit video"}
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-            </li>
-            );
-          })}
-        </ul>
-      </section>
     </>
   );
 }
@@ -961,11 +1110,17 @@ function VoicePick({
   voiceId,
   onPick,
 }: {
-  personas: { id: string; name: string; voices?: { id: string; name: string; tone: string; isDefault: boolean }[] }[];
+  personas: {
+    id: string;
+    name: string;
+    voices?: { id: string; name: string; tone: string; isDefault: boolean }[];
+  }[];
   voiceId: string | null;
   onPick: (id: string | null) => void;
 }) {
-  const voices = personas.flatMap((person) => (person.voices ?? []).map((voice) => ({ ...voice, person: person.name })));
+  const voices = personas.flatMap((person) =>
+    (person.voices ?? []).map((voice) => ({ ...voice, person: person.name })),
+  );
   if (!voices.length) return null;
   return (
     <div className="mb-4">
@@ -991,7 +1146,15 @@ function VoicePick({
   );
 }
 
-function ClipProgress({ startedAt, frozenMs, paused }: { startedAt: number; frozenMs: number; paused: boolean }) {
+function ClipProgress({
+  startedAt,
+  frozenMs,
+  paused,
+}: {
+  startedAt: number;
+  frozenMs: number;
+  paused: boolean;
+}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (paused) return;
@@ -1059,17 +1222,26 @@ function ActLook({
           link={links.environment ?? ""}
           linking={linking === "environment"}
           onToggle={(enabled) => onEnvironment({ ...environment, enabled })}
-          onNote={(note) => onEnvironment({ ...environment, note, enabled: Boolean(note.trim() || environment.blobId) })}
+          onNote={(note) =>
+            onEnvironment({
+              ...environment,
+              note,
+              enabled: Boolean(note.trim() || environment.blobId),
+            })
+          }
           onFiles={(files) => onFiles("environment", files)}
           onRemove={() => onRemove("environment")}
           onLinkChange={(value) => onLinkChange("environment", value)}
           onLink={(event) => onLink("environment", event)}
         />
       </div>
-            {people.length === 0 ? <p className="mb-4 text-sm text-muted">Select a model to set a costume.</p> : null}
+      {people.length === 0 ? (
+        <p className="mb-4 text-sm text-muted">Select a model to set a costume.</p>
+      ) : null}
       <div className="grid gap-5">
         {people.map((person) => {
-          const item = costumes.find((entry) => entry.personaId === person.id) ?? emptyCostume(person.id);
+          const item =
+            costumes.find((entry) => entry.personaId === person.id) ?? emptyCostume(person.id);
           const key = `costume:${person.id}`;
           return (
             <OverrideCard
@@ -1082,7 +1254,9 @@ function ActLook({
               link={links[key] ?? ""}
               linking={linking === key}
               onToggle={(enabled) => onCostume(person.id, { enabled })}
-              onNote={(note) => onCostume(person.id, { note, enabled: Boolean(note.trim() || item.blobId) })}
+              onNote={(note) =>
+                onCostume(person.id, { note, enabled: Boolean(note.trim() || item.blobId) })
+              }
               onFiles={(files) => onFiles(key, files)}
               onRemove={() => onRemove(key)}
               onLinkChange={(value) => onLinkChange(key, value)}

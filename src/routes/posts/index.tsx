@@ -30,7 +30,10 @@ function PostsPage() {
   return (
     <>
       <BackLink to="/" label="Desk" />
-      <PageTitle title="Your shoots." lede="Open one to carry on. Everything stays on this phone." />
+      <PageTitle
+        title="Your shoots."
+        lede="Open one to carry on. Everything stays on this device."
+      />
       <Button onClick={() => void start()} disabled={busy}>
         {busy ? "Starting" : "New shoot"}
       </Button>
@@ -40,7 +43,7 @@ function PostsPage() {
           No shoots yet. A shoot starts from an Instagram link or from pictures you upload.
         </p>
       ) : null}
-      <ul className="mt-6 grid gap-2">
+      <ul className="mt-6 grid gap-2 md:grid-cols-2 lg:grid-cols-3">
         {posts.map((post) => {
           const readyFrames = post.frames.filter((frame) => frame.status === "ready").length;
           const thumb =
@@ -59,7 +62,9 @@ function PostsPage() {
                 <span className="min-w-0">
                   <span className="block truncate font-semibold">{post.title}</span>
                   <span className="block truncate text-sm text-muted">
-                    {readyFrames ? `${readyFrames} ${readyFrames === 1 ? "photo" : "photos"}` : `${post.references.length} references`}
+                    {readyFrames
+                      ? `${readyFrames} ${readyFrames === 1 ? "photo" : "photos"}`
+                      : `${post.references.length} references`}
                     {post.savedAt ? " · Saved" : ""}
                     {" · "}
                     {formatDistanceToNow(post.updatedAt, { addSuffix: true })}

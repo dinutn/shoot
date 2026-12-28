@@ -1,7 +1,15 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { HTMLAttributes, ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { BackIcon, DeskIcon, EditIcon, GalleryIcon, ModelsIcon, PostIcon, ShootIcon } from "@/components/take/icons";
+import {
+  BackIcon,
+  DeskIcon,
+  EditIcon,
+  GalleryIcon,
+  ModelsIcon,
+  PostIcon,
+  ShootIcon,
+} from "@/components/take/icons";
 import { currentShootId, readStep, useCurrentShoot, type Step } from "@/lib/take/current";
 import { onResume } from "@/lib/take/resume";
 import { useDesk, useStudio } from "@/lib/take/store";
@@ -25,7 +33,8 @@ function useActiveTab(): TabId {
       const path = state.location.pathname;
       if (path.startsWith("/people")) return "models";
       if (path.startsWith("/gallery")) return "gallery";
-      if (path.startsWith("/posts/")) return readStep((state.location.search as { step?: unknown }).step) ?? "shoot";
+      if (path.startsWith("/posts/"))
+        return readStep((state.location.search as { step?: unknown }).step) ?? "shoot";
       if (path.startsWith("/video") || path.startsWith("/shoot")) return "shoot";
       if (path.startsWith("/edit")) return "edit";
       if (path === "/post") return "post";
@@ -34,7 +43,17 @@ function useActiveTab(): TabId {
   });
 }
 
-function TabLink({ id, className, current, children }: { id: TabId; className: string; current: boolean; children: ReactNode }) {
+function TabLink({
+  id,
+  className,
+  current,
+  children,
+}: {
+  id: TabId;
+  className: string;
+  current: boolean;
+  children: ReactNode;
+}) {
   const posts = useStudio((state) => state.posts);
   const remembered = useCurrentShoot((state) => state.id);
   const shared = { className, "aria-current": current ? ("page" as const) : undefined, children };
@@ -58,7 +77,9 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="mx-auto flex h-[66px] max-w-5xl items-center justify-between gap-4 px-5">
           <Link to="/" className="text-ink">
             <span className="block text-[17px] font-bold leading-5">STUDIO</span>
-            <span className="block text-[11px] font-semibold leading-4 text-muted">AI PHOTOGRAPHY / CONTENT</span>
+            <span className="block text-[11px] font-semibold leading-4 text-muted">
+              AI PHOTOGRAPHY / CONTENT
+            </span>
           </Link>
           <nav className="hidden items-center gap-1 md:flex" aria-label="Main">
             {TABS.map((tab) => (
@@ -68,7 +89,9 @@ export function Shell({ children }: { children: ReactNode }) {
                 current={active === tab.id}
                 className={cn(
                   "flex min-h-11 items-center rounded-md px-3 text-sm font-semibold",
-                  active === tab.id ? "bg-ink text-card" : "text-muted hover:bg-paper-2 hover:text-ink",
+                  active === tab.id
+                    ? "bg-ink text-card"
+                    : "text-muted hover:bg-paper-2 hover:text-ink",
                 )}
               >
                 {tab.label}
@@ -78,7 +101,9 @@ export function Shell({ children }: { children: ReactNode }) {
           <span className="text-xs font-medium text-muted md:hidden">{APP_VERSION}</span>
         </div>
       </header>
-      <div className="mx-auto max-w-xl px-[18px] pb-32 pt-6 md:pb-16">{children}</div>
+      <div className="mx-auto max-w-xl px-[18px] pb-32 pt-6 md:max-w-5xl md:px-5 md:pb-16 md:pt-9">
+        {children}
+      </div>
       <nav
         className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-card pb-[env(safe-area-inset-bottom)] md:hidden"
         aria-label="Main"
@@ -112,14 +137,24 @@ export function Shell({ children }: { children: ReactNode }) {
 export function PageTitle({ title, lede }: { title: string; lede?: string }) {
   return (
     <header className="mb-5 px-1">
-      <h1 className="text-[28px] font-bold leading-[34px] tracking-tight text-ink">{title}</h1>
+      <h1 className="text-[28px] font-bold leading-[34px] tracking-tight text-ink md:text-[34px] md:leading-10">
+        {title}
+      </h1>
       {lede ? <p className="mt-1 text-[13px] leading-[18px] text-muted">{lede}</p> : null}
     </header>
   );
 }
 
 /** The small capital heading above each block. */
-export function Label({ children, side, id }: { children: ReactNode; side?: ReactNode; id?: string }) {
+export function Label({
+  children,
+  side,
+  id,
+}: {
+  children: ReactNode;
+  side?: ReactNode;
+  id?: string;
+}) {
   return (
     <div className="mb-2 flex items-center justify-between gap-3 px-1">
       <h2 id={id} className="text-xs font-bold uppercase leading-4 text-muted">
@@ -142,7 +177,8 @@ export function Panel({
   );
 }
 
-const backClass = "mb-1 -ml-1 inline-flex min-h-11 items-center gap-1 pr-2 text-sm font-semibold text-ink";
+const backClass =
+  "mb-1 -ml-1 inline-flex min-h-11 items-center gap-1 pr-2 text-sm font-semibold text-ink";
 
 export function BackLink({ to, label }: { to: "/" | "/people" | "/posts"; label: string }) {
   return (

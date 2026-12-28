@@ -60,7 +60,10 @@ export const GalleryIcon = ({ on }: Props) => (
   <Icon>
     <rect fill={fill(on)} x="3.5" y="7.5" width="17" height="13" rx="2" />
     <path d="M6.5 4h11" />
-    <path d="M4 18l4.5-4.5 3.5 3.5 2.5-2.5 5.5 5" stroke={on ? "var(--color-card)" : "currentColor"} />
+    <path
+      d="M4 18l4.5-4.5 3.5 3.5 2.5-2.5 5.5 5"
+      stroke={on ? "var(--color-card)" : "currentColor"}
+    />
   </Icon>
 );
 export const PictureIcon = () => (
