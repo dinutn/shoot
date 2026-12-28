@@ -1125,7 +1125,7 @@ function PostStudio({ postId }: { postId: string }) {
           {messages}
           {frames.length === 0 ? (
             <EmptyBox title="No photos yet" body="What you shoot shows up here.">
-              <Button variant="secondary" onClick={() => go("shoot")}>
+              <Button variant="secondary" data-explore="" onClick={() => go("shoot")}>
                 Go to Shoot
               </Button>
             </EmptyBox>
@@ -1187,6 +1187,7 @@ function PostStudio({ postId }: { postId: string }) {
                           <button
                             key={frame.id}
                             type="button"
+                            data-explore=""
                             aria-label={`Show ${versionName(frame.version)}`}
                             aria-pressed={frame.id === viewing.id}
                             onClick={() => setStack(index)}
@@ -1245,7 +1246,7 @@ function PostStudio({ postId }: { postId: string }) {
                       }}
                     />
                   ) : null}
-                  <Button full disabled={!kept.length} onClick={() => go("post")}>
+                  <Button full disabled={!kept.length} data-explore="" onClick={() => go("post")}>
                     {kept.length ? "Continue to Post" : "Tick a photo to continue"}
                     {kept.length ? <ArrowIcon /> : null}
                   </Button>
@@ -1273,7 +1274,7 @@ function PostStudio({ postId }: { postId: string }) {
             </Label>
             {kept.length === 0 ? (
               <EmptyBox title="No photos picked" body="Tick the photos you want in Edit.">
-                <Button variant="secondary" onClick={() => go("edit")}>
+                <Button variant="secondary" data-explore="" onClick={() => go("edit")}>
                   Go to Edit
                 </Button>
               </EmptyBox>
@@ -1464,10 +1465,10 @@ function PostStudio({ postId }: { postId: string }) {
           <section>
             <Label>01 Create</Label>
             <div className="grid grid-cols-2 gap-2">
-              <Choice on onClick={() => undefined}>
+              <Choice explore on onClick={() => undefined}>
                 Image
               </Choice>
-              <Choice on={false} onClick={() => void navigate({ to: "/video" })}>
+              <Choice explore on={false} onClick={() => void navigate({ to: "/video" })}>
                 Video
               </Choice>
             </div>
@@ -1601,6 +1602,7 @@ function PostStudio({ postId }: { postId: string }) {
                     >
                       <button
                         type="button"
+                        data-explore=""
                         aria-label={`View reference ${index + 1} large`}
                         className="block w-full"
                         onClick={() => setPreview(index)}
@@ -1710,6 +1712,7 @@ function PostStudio({ postId }: { postId: string }) {
                   <Choice
                     key={id}
                     on={creativeTab === id}
+                    explore
                     onClick={() => setCreativeTab(id)}
                     className="px-1"
                   >
@@ -1993,6 +1996,7 @@ function PostPreview({ frames, caption }: { frames: Frame[]; caption: string }) 
         {index > 0 ? (
           <button
             type="button"
+            data-explore=""
             aria-label="Previous photo"
             className={`${arrow} left-1`}
             onClick={() => setAt(index - 1)}
@@ -2005,6 +2009,7 @@ function PostPreview({ frames, caption }: { frames: Frame[]; caption: string }) 
         {index < frames.length - 1 ? (
           <button
             type="button"
+            data-explore=""
             aria-label="Next photo"
             className={`${arrow} right-1`}
             onClick={() => setAt(index + 1)}

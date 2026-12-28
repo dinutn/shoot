@@ -9,16 +9,20 @@ export function Choice({
   children,
   onClick,
   className,
+  explore,
 }: {
   on: boolean;
   children: ReactNode;
   onClick: () => void;
   className?: string;
+  /** Only changes what is shown, so a signed-out visitor may use it. */
+  explore?: boolean;
 }) {
   return (
     <button
       type="button"
       aria-pressed={on}
+      data-explore={explore ? "" : undefined}
       onClick={onClick}
       className={cn(
         "relative min-h-11 rounded-sm border px-3 text-sm font-semibold",
@@ -82,6 +86,7 @@ export function Fold({
       <button
         type="button"
         aria-expanded={open}
+        data-explore=""
         onClick={() => setOpen((value) => !value)}
         className="flex min-h-[60px] w-full items-center justify-between gap-3 px-3.5 py-2 text-left hover:bg-paper-2"
       >
@@ -227,6 +232,7 @@ export function Sheet({
           <button
             type="button"
             autoFocus
+            data-explore=""
             aria-label="Close"
             onClick={onClose}
             className="flex size-11 items-center justify-center rounded-md hover:bg-paper-2"
@@ -323,6 +329,7 @@ export function Lightbox({
         <button
           type="button"
           autoFocus
+          data-explore=""
           aria-label="Close"
           onClick={onClose}
           className="flex size-11 items-center justify-center"
@@ -340,6 +347,7 @@ export function Lightbox({
           <button
             type="button"
             aria-label="Previous"
+            data-explore=""
             className={cn(arrow, "left-2")}
             onClick={() => onIndex(index - 1)}
           >
@@ -350,6 +358,7 @@ export function Lightbox({
           <button
             type="button"
             aria-label="Next"
+            data-explore=""
             className={cn(arrow, "right-2")}
             onClick={() => onIndex(index + 1)}
           >

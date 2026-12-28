@@ -3,6 +3,8 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import * as db from "@/lib/take/db";
 import { fileToJpegBlob } from "@/lib/take/images";
+import { seedSample } from "@/lib/take/sample";
+import { isSampleSpace } from "@/lib/take/space";
 import type { Frame, GrokSource, Persona, PersonaCostume, PhotoKind, Post, ReferenceImage, ScenePartId } from "@/lib/take/types";
 import { BODY_VIEWS, MAX_OVERRIDE_IMAGES, PHOTO_LIMIT, emptyCostume, emptyOverrides, normalizeCostumes, normalizeDefaults, normalizeLight, normalizeOverrides, normalizeRatio, normalizeVoices, photoKind, readBodyForm, shotPictureCount } from "@/lib/take/types";
 
@@ -110,6 +112,7 @@ export const useStudio = create<Studio>((set, get) => ({
           set({ ready: true });
           return;
         }
+        if (isSampleSpace() && !(await db.listPersonas()).length) await seedSample();
         const [personas, posts] = await Promise.all([db.listPersonas(), db.listPosts()]);
         set({
           personas: sortByRecent(personas.map(normalizePersona)),

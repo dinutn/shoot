@@ -1,41 +1,50 @@
 import { useEffect, useState } from "react";
 import { Sheet } from "@/components/take/parts";
 import { Button } from "@/components/ui/button";
-import { authEnabled, GROK_PROVIDERS, signIn, signOut } from "@/lib/auth/client";
+import { authEnabled, signOut } from "@/lib/auth/client";
 import { hasGateSessionMarker } from "@/lib/auth/gate-session-marker";
-import { useCurrentUserState, type AppUser } from "@/lib/auth/use-current-user";
-import { errorWords, leftToday, refreshUsage, useUsage } from "@/lib/take/usage";
+import { type AppUser } from "@/lib/auth/use-current-user";
+import {
+  landingPath,
+  OWN_CREDITS,
+  SIGN_IN_OPTIONS,
+  SignInError,
+  startSignIn,
+  type SignInOption,
+} from "@/lib/take/sign-in";
+import { leftToday, refreshUsage, useUsage } from "@/lib/take/usage";
 import { APP_VERSION } from "@/lib/take/version";
 
-/** The Google and X buttons, with the waiting and failed states. */
+/** The sign-in buttons, with the waiting and failed states. */
 export function SignInChoices({ failed = false }: { failed?: boolean }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState(failed ? "Sign-in didn’t finish. Try again." : "");
-  async function start(providerId: string) {
-    setBusy(providerId);
+  async function start(id: SignInOption["id"]) {
+    setBusy(id);
     setError("");
     try {
-      const here = window.location.pathname + window.location.search;
-      await signIn(providerId, {
-        callbackURL: here.startsWith("/login") ? "/" : here,
-        errorCallbackURL: "/login?failed=true",
-      });
+      await startSignIn(id, landingPath());
     } catch (err) {
-      setError(errorWords(err, "Sign-in didn’t finish. Try again."));
+      setError(err instanceof SignInError ? err.message : "Sign-in didn’t finish. Try again.");
       setBusy("");
     }
   }
   return (
-    <div className="grid gap-2">
-      {GROK_PROVIDERS.map((provider) => (
+    <div className="grid gap-2" data-explore="">
+      <p className="mb-2 text-sm leading-5 text-ink-soft">
+        {OWN_CREDITS
+          ? "Use your own account. The photos and clips you make use your own Grok credits."
+          : "Use your own account to add models and make photos and clips."}
+      </p>
+      {SIGN_IN_OPTIONS.map((option, index) => (
         <Button
-          key={provider.providerId}
+          key={option.id}
           full
-          variant={provider.idp === "google" ? "primary" : "secondary"}
+          variant={index ? "secondary" : "primary"}
           disabled={Boolean(busy)}
-          onClick={() => void start(provider.providerId)}
+          onClick={() => void start(option.id)}
         >
-          {busy === provider.providerId ? "Opening sign-in" : `Continue with ${provider.label}`}
+          {busy === option.id ? "Opening sign-in" : option.label}
         </Button>
       ))}
       {error ? (
@@ -43,22 +52,28 @@ export function SignInChoices({ failed = false }: { failed?: boolean }) {
           {error}
         </p>
       ) : null}
+      <p className="mt-2 text-[13px] leading-[18px] text-muted">
+        Each account has its own models, shoots and photos, kept on this device.
+      </p>
     </div>
+  );
+}
+
+export function SignInSheet({ onClose }: { onClose: () => void }) {
+  return (
+    <Sheet title="Sign in to create" onClose={onClose}>
+      <SignInChoices />
+    </Sheet>
   );
 }
 
 export function LoginScreen({ failed }: { failed?: boolean }) {
   return (
     <div className="mx-auto max-w-sm pt-10 md:pt-20">
-      <h1 className="text-[28px] font-bold leading-[34px] tracking-tight">Sign in to STUDIO.</h1>
-      <p className="mb-6 mt-1 text-sm leading-5 text-muted">
-        Everyone gets a set number of photos and clips each day.
-      </p>
+      <h1 className="mb-1 text-[28px] font-bold leading-[34px] tracking-tight">
+        Sign in to STUDIO.
+      </h1>
       <SignInChoices failed={failed} />
-      <p className="mt-4 text-[13px] leading-[18px] text-muted">
-        Each account has its own models, shoots and photos. They’re kept on this device, so signing
-        in on another one won’t bring them across.
-      </p>
     </div>
   );
 }
@@ -80,20 +95,13 @@ function Meter({ label, used, limit }: { label: string; used: number; limit: num
   );
 }
 
-function AccountSheet({ user, onClose }: { user: AppUser | null; onClose: () => void }) {
+function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void }) {
   const usage = useUsage((state) => state.usage);
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    if (user) void refreshUsage();
-  }, [user]);
-  if (!user) {
-    return (
-      <Sheet title="Sign in" onClose={onClose}>
-        <SignInChoices />
-      </Sheet>
-    );
-  }
+    void refreshUsage();
+  }, []);
   return (
     <Sheet title="Account" onClose={onClose}>
       <div className="grid gap-4 px-1">
@@ -103,7 +111,9 @@ function AccountSheet({ user, onClose }: { user: AppUser | null; onClose: () => 
             <p className="truncate text-sm text-muted">{user.primaryEmail}</p>
           ) : null}
         </div>
-        {usage?.unlimited ? (
+        {OWN_CREDITS ? (
+          <p className="text-sm text-ink-soft">What you make uses your own Grok credits.</p>
+        ) : usage?.unlimited ? (
           <p className="text-sm text-ink-soft">You have no daily limit.</p>
         ) : usage ? (
           <div className="grid gap-3">
@@ -143,25 +153,19 @@ function AccountSheet({ user, onClose }: { user: AppUser | null; onClose: () => 
   );
 }
 
-export function AccountButton() {
-  const { user, isPending } = useCurrentUserState();
+export function AccountButton({ user }: { user: AppUser }) {
   const [open, setOpen] = useState(false);
-  if (!user && isPending) return null;
   return (
     <>
       <button
         type="button"
-        aria-label={user ? "Account" : "Sign in"}
+        aria-label="Account"
         onClick={() => setOpen(true)}
-        className="flex h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-sm font-bold hover:bg-paper-2"
+        className="flex size-11 shrink-0 items-center justify-center rounded-md text-sm font-bold hover:bg-paper-2"
       >
-        {user ? (
-          <span className="flex size-9 items-center justify-center rounded-full border border-line bg-paper-2">
-            {(user.displayName ?? user.primaryEmail ?? "A").charAt(0).toUpperCase()}
-          </span>
-        ) : (
-          <span className="px-2 underline underline-offset-4">Sign in</span>
-        )}
+        <span className="flex size-9 items-center justify-center rounded-full border border-line bg-paper-2">
+          {(user.displayName ?? user.primaryEmail ?? "A").charAt(0).toUpperCase()}
+        </span>
       </button>
       {open ? <AccountSheet user={user} onClose={() => setOpen(false)} /> : null}
     </>
@@ -175,7 +179,7 @@ export function LeftToday({ kind }: { kind: "photo" | "clip" }) {
     void refreshUsage();
   }, []);
   const left = leftToday(usage, kind);
-  if (left === null || !usage) return null;
+  if (OWN_CREDITS || left === null || !usage) return null;
   const noun = kind === "photo" ? "photos" : "clips";
   return (
     <p role="status" className="text-center text-xs font-medium leading-4 text-muted">

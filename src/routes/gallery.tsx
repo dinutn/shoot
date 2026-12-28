@@ -219,10 +219,10 @@ function GalleryPage() {
         lede="Photos and videos from your shoots, saved on this device."
       />
       <div className="mb-2 grid max-w-xl grid-cols-2 gap-2">
-        <Choice on={tab === "picture"} onClick={() => switchTab("picture")}>
+        <Choice explore on={tab === "picture"} onClick={() => switchTab("picture")}>
           Photos
         </Choice>
-        <Choice on={tab === "video"} onClick={() => switchTab("video")}>
+        <Choice explore on={tab === "video"} onClick={() => switchTab("video")}>
           Videos
         </Choice>
       </div>
@@ -278,6 +278,7 @@ function GalleryPage() {
             <li key={item.id}>
               <button
                 type="button"
+                data-explore=""
                 aria-label={`${selecting ? "Select" : "Open"} ${noun(1)} ${index + 1}, ${"title" in item ? item.title : item.name}`}
                 aria-pressed={selecting ? on : undefined}
                 className={`relative block w-full overflow-hidden rounded-md ${on ? "ring-[2.5px] ring-ink" : ""}`}
@@ -431,6 +432,7 @@ function Viewer({
             variant="secondary"
             className="px-2"
             disabled={index === 0}
+            data-explore=""
             onClick={() => step(-1)}
           >
             Previous
@@ -439,11 +441,12 @@ function Viewer({
             variant="secondary"
             className="px-2"
             disabled={index === count - 1}
+            data-explore=""
             onClick={() => step(1)}
           >
             Next
           </Button>
-          <Button variant="secondary" className="px-2" onClick={onClose}>
+          <Button variant="secondary" className="px-2" data-explore="" onClick={onClose}>
             Close
           </Button>
         </div>

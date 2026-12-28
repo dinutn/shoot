@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v75**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v76**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -23,7 +23,28 @@ Next stages, not built yet: shot-by-shot editor with a tone, seconds and product
 
 ## Sign-in and daily limits
 
-Sign-in is **on** (Google or X through the prewired auth in `src/lib/auth`; people who open the app from Grok are already signed in). It says who someone is. It does not bring their Grok credits: every xAI call still spends the owner's allowance through `XAI_API_KEY`.
+### What the owner wants
+
+The app opens without asking for a login. A bar at the top offers Sign in. A visitor can look around every screen, and any button that makes or changes something asks them to sign in, with X or with their Grok account. **One sign-in does both jobs: it says who the person is, and what they make is charged to their own Grok credits, never the owner's.**
+
+The owner asked for these screens here and will have Grok build the sign-in behind them. The two sign-in buttons are his explicit request, so they stay, even though `AGENTS.md` advises against a "Sign in with Grok" button.
+
+### Done
+
+- The bar and the prompt: [src/components/take/visitor.tsx](src/components/take/visitor.tsx). Every control asks for sign-in unless it is marked `data-explore` (or `explore` on `Choice`). Mark a new control only if it just shows something.
+- The sign-in sheet and Account: [src/components/take/account.tsx](src/components/take/account.tsx).
+- A sample model and shoot for visitors, drawn in the browser and kept apart from real work: [src/lib/take/sample.ts](src/lib/take/sample.ts).
+- X sign-in through the prewired auth. It says who someone is. It does **not** bring their credits.
+
+### Left for Grok
+
+1. **Connect the buttons** in `startSignIn` in [src/lib/take/sign-in.ts](src/lib/take/sign-in.ts). `grok` only shows "isn't connected yet". `x` must bring the credits too.
+2. **Charge the signed-in person.** Every xAI call still uses the owner's `XAI_API_KEY`, in three places in [src/lib/take/functions.ts](src/lib/take/functions.ts): `xai`, `xaiGet` and `speakVoice`. Use the credential of `context.userId` instead, held on the server only. Never fall back to the owner's key when someone has no credits; return a plain message.
+3. **Only when 2 is true for all three places:** set `OWN_CREDITS` to `true` in `sign-in.ts`, which changes the wording and hides the daily counts, and remove the `charge` limits.
+
+If a published app can't charge visitors' own credits, tell the owner so and leave `OWN_CREDITS` at `false`.
+
+### How it works now
 
 - In the workspace, set `VITE_AUTH_ENABLED` to `"true"` in `.grok/app-env.json`. That file is not in git.
 - The app now needs a database: `migrations/0001_auth.sql` (accounts) and `migrations/0002_daily_usage.sql` (counts). They apply on build when `DATABASE_URL` is set. Without it, sign-ins and counts reset whenever the server restarts.

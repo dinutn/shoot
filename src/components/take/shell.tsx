@@ -1,7 +1,8 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { HTMLAttributes, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
-import { AccountButton, LoginScreen } from "@/components/take/account";
+import { AccountButton } from "@/components/take/account";
+import { VisitorBanner, VisitorGuard } from "@/components/take/visitor";
 import {
   BackIcon,
   DeskIcon,
@@ -13,7 +14,7 @@ import {
 } from "@/components/take/icons";
 import { currentShootId, readStep, useCurrentShoot, type Step } from "@/lib/take/current";
 import { onResume } from "@/lib/take/resume";
-import { openSpace } from "@/lib/take/space";
+import { openSampleSpace, openSpace } from "@/lib/take/space";
 import { useDesk, useStudio } from "@/lib/take/store";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { cn } from "@/lib/utils";
@@ -72,20 +73,26 @@ export function Shell({ children }: { children: ReactNode }) {
   const active = useActiveTab();
   const path = useRouterState({ select: (state) => state.location.pathname });
   const { user, isPending } = useCurrentUserState();
-  // Once someone is in, a lost session must not unmount a running shoot. The
-  // header offers Sign in again, and signing out reloads the page.
-  const entered = useRef(false);
+  // Once someone is in, a lost session must not unmount a running shoot. Their
+  // files stay open, the banner says so, and signing out reloads the page.
+  const entered = useRef<"" | "account" | "visitor">("");
+  const visiting = !user && !isPending && path !== "/login";
   if (user) {
     openSpace(user);
-    entered.current = true;
+    entered.current = "account";
+  } else if (visiting && !entered.current) {
+    openSampleSpace();
+    entered.current = "visitor";
   }
-  useDesk(entered.current);
-  const inside = entered.current && path !== "/login";
+  useDesk(Boolean(entered.current));
+  const inside = Boolean(entered.current) && path !== "/login";
   const [awake, setAwake] = useState(0);
   useEffect(() => onResume(() => setAwake((value) => value + 1)), []);
   return (
     <div className="min-h-screen" data-shell="" data-awake={awake}>
+      {visiting ? <VisitorGuard /> : null}
       <header className="sticky top-0 z-20 border-b border-line bg-card">
+        {visiting ? <VisitorBanner lapsed={entered.current === "account"} /> : null}
         <div className="mx-auto flex h-[66px] max-w-5xl items-center justify-between gap-4 px-5">
           <Link to="/" className="text-ink">
             <span className="block text-[17px] font-bold leading-5">STUDIO</span>
@@ -113,17 +120,15 @@ export function Shell({ children }: { children: ReactNode }) {
                 ))}
               </nav>
             ) : null}
-            {inside ? <AccountButton /> : null}
+            {user && inside ? <AccountButton user={user} /> : null}
           </div>
         </div>
       </header>
       <div className="mx-auto max-w-xl px-[18px] pb-32 pt-6 md:max-w-5xl md:px-5 md:pb-16 md:pt-9">
         {inside || path === "/login" ? (
           children
-        ) : isPending ? (
-          <p className="text-sm text-muted">Opening your desk…</p>
         ) : (
-          <LoginScreen />
+          <p className="text-sm text-muted">Opening your desk…</p>
         )}
       </div>
       {inside ? (
@@ -217,7 +222,7 @@ export function BackLink({ to, label }: { to: "/" | "/people" | "/posts"; label:
 
 export function BackButton({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button type="button" className={backClass} onClick={onClick}>
+    <button type="button" data-explore="" className={backClass} onClick={onClick}>
       <BackIcon />
       {label}
     </button>

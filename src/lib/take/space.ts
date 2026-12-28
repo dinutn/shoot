@@ -1,4 +1,5 @@
 import type { AppUser } from "@/lib/auth/use-current-user";
+import { landingPath } from "@/lib/take/sign-in";
 
 /**
  * Each account has its own files in this browser. The first account to sign in
@@ -9,6 +10,7 @@ import type { AppUser } from "@/lib/auth/use-current-user";
  */
 const FIRST_KEY = "studio-first-account";
 const DEV = "dev";
+const SAMPLE = "sample";
 
 let account = "";
 let suffix = "";
@@ -35,7 +37,8 @@ export function openSpace(user: AppUser): void {
   if (account) {
     // Someone else signed in on this page. Reload, so none of the last
     // person's work is left in memory or saved into the wrong files.
-    window.location.reload();
+    if (account === SAMPLE) window.location.replace(landingPath());
+    else window.location.reload();
     return;
   }
   account = next;
@@ -50,6 +53,17 @@ export function openSpace(user: AppUser): void {
     // Storage refused. Fall through to files of this account's own.
   }
   suffix = next === DEV || first === next ? "" : `-${next}`;
+}
+
+/** A visitor who hasn't signed in gets a sample, in storage of its own. */
+export function openSampleSpace(): void {
+  if (typeof window === "undefined" || account) return;
+  account = SAMPLE;
+  suffix = "-sample-1";
+}
+
+export function isSampleSpace(): boolean {
+  return account === SAMPLE;
 }
 
 /** The storage name for the signed-in person's copy of `base`. */

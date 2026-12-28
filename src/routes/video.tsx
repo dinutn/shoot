@@ -662,10 +662,10 @@ function VideoPage() {
         <div>
           <Label>01 Create</Label>
           <div className="mb-5 grid grid-cols-2 gap-2">
-            <Choice on={false} onClick={() => void navigate({ to: "/shoot" })}>
+            <Choice explore on={false} onClick={() => void navigate({ to: "/shoot" })}>
               Image
             </Choice>
-            <Choice on onClick={() => undefined}>
+            <Choice explore on onClick={() => undefined}>
               Video
             </Choice>
           </div>
@@ -681,6 +681,7 @@ function VideoPage() {
                 key={id}
                 type="button"
                 aria-pressed={mode === id}
+                data-explore=""
                 onClick={() => setMode(id)}
                 className={`rounded-lg border bg-card p-3 text-left ${mode === id ? "border-ink ring-[1.5px] ring-ink" : "border-line"}`}
               >

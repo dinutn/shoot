@@ -746,6 +746,7 @@ function Row({
   return (
     <button
       type="button"
+      data-explore=""
       onClick={onOpen}
       className="flex min-h-[60px] w-full items-center justify-between gap-3 border-t border-line px-3.5 py-2 text-left text-sm font-medium hover:bg-paper-2"
     >
@@ -836,6 +837,7 @@ function PhotoLane({
                 <li key={photo.id} className="relative">
                   <button
                     type="button"
+                    data-explore=""
                     aria-label={`View image ${index + 1} large`}
                     className="block w-full"
                     onClick={() => setPreview(index)}
