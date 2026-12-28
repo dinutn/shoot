@@ -323,6 +323,89 @@ export const pullPublicImage = createServerFn({ method: "POST" })
     }
   });
 
+const REFERENCE_VIDEO_BYTES = 8_000_000;
+
+function videoUrlsIn(html: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const push = (value: string) => {
+    const candidate = value.replace(/\\u0026/g, "&").replace(/\\\//g, "/").replace(/&/g, "&").trim();
+    if (!candidate.startsWith("https://") || seen.has(candidate) || !publicImageUrl(candidate)) return;
+    seen.add(candidate);
+    found.push(candidate);
+  };
+  for (const match of html.matchAll(/property=["']og:video(?::url)?["']\s+content=["']([^"']+)["']/gi)) {
+    if (match[1]) push(match[1]);
+  }
+  for (const match of html.matchAll(/https:\/\/[^"'\\\s<>]+\.(?:mp4|webm|mov)(?:\?[^"'\\\s<>]*)?/gi)) {
+    push(match[0]);
+  }
+  return found;
+}
+
+async function resolveReferenceVideo(raw: string): Promise<string> {
+  const pageUrl = raw.trim();
+  if (!publicImageUrl(pageUrl)) throw new Error("Use a public https video link.");
+  const path = new URL(pageUrl).pathname;
+  if (/\.(mp4|webm|mov)$/i.test(path)) return pageUrl;
+  const target = grokPostTarget(pageUrl);
+  if (!target) return pageUrl;
+  const page = await fetchHtml(target.id ? `https://grok.com/imagine/post/${target.id}` : target.page);
+  let parsed = null;
+  const match = page.html.match(/<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/i);
+  if (match?.[1]) {
+    try {
+      parsed = parseGrokPost(JSON.parse(match[1]), target.seed);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (parsed?.kind === "video" && parsed.mediaUrl && publicImageUrl(parsed.mediaUrl)) return parsed.mediaUrl;
+  if (parsed?.kind === "image") throw new Error("That link is an image. Paste it on a photo shoot.");
+  const video = videoUrlsIn(page.html)[0];
+  if (video) return video;
+  throw new Error("That link has no video. Paste a Grok video or a public mp4 link.");
+}
+
+async function downloadReferenceVideo(url: string): Promise<string> {
+  if (!publicImageUrl(url)) throw new Error("Use a public https video link.");
+  const response = await fetch(url, {
+    redirect: "follow",
+    headers: { "User-Agent": UA, Accept: "video/mp4,video/*,*/*" },
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok || !publicImageUrl(response.url)) throw new Error("Couldn’t download that video.");
+  const mime = (response.headers.get("content-type") ?? "").split(";")[0] || "";
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const tag = bytes.length > 12 ? String.fromCharCode(...bytes.subarray(4, 8)) : "";
+  if (!mime.startsWith("video/") && tag !== "ftyp") throw new Error("That link isn’t a video.");
+  if (bytes.byteLength > REFERENCE_VIDEO_BYTES) {
+    throw new Error("That video is too long to use as a reference. Keep it under about 8 seconds.");
+  }
+  return bytesToDataUrl(bytes, mime.startsWith("video/") ? mime : "video/mp4");
+}
+
+/** A public video, or a Grok Imagine video post, saved so a new clip can follow it. */
+export const pullReferenceVideo = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object" || typeof (input as { url?: unknown }).url !== "string") {
+      throw new Error("Paste a video link.");
+    }
+    const url = (input as { url: string }).url.trim();
+    if (!url) throw new Error("Paste a video link.");
+    if (url.length > 600) throw new Error("That link is too long.");
+    return { url };
+  })
+  .handler(async ({ data }) => {
+    try {
+      const videoUrl = await resolveReferenceVideo(data.url);
+      return { ok: true as const, dataUrl: await downloadReferenceVideo(videoUrl) };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t read that video link.") };
+    }
+  });
+
 export const readGrokImagine = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {

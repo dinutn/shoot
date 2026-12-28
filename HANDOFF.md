@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v77**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v78**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -123,6 +123,7 @@ The persona page has no prose fields for face, hair, brief, or identity. Do not 
 ## Video
 
 - **Start and end** animates between two finished photographs. Motion describes the movement.
+- A pasted video link, or an uploaded clip of about 8 seconds, is a reference. The new clip follows that video.
 - **Models** (Act in the code) uses one or two selected models.
 - **Shot list**: each shot has a character, seconds, action, dialogue, tone, camera and a product switch. The clip is as long as its shots add up to, up to 15 seconds, unless a length is chosen. Shots past the end are left out of the script.
 - Making a clip opens it in Edit. Clips never render on the Shoot page. The Edit and Shoot tabs return to clips or photos, whichever was used last.

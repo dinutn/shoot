@@ -31,6 +31,8 @@ export type ClipDraft = {
   voiceId: string | null;
   productBlobId: string | null;
   productNote: string;
+  /** A pasted or uploaded clip. The new video follows this one. */
+  videoRefId: string | null;
 };
 
 const KEY = "studio-clip-draft";
@@ -53,6 +55,7 @@ export function emptyDraft(): ClipDraft {
     voiceId: null,
     productBlobId: null,
     productNote: "",
+    videoRefId: null,
   };
 }
 

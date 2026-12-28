@@ -9,9 +9,10 @@ import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
 import { getBlob, putBlob, deleteBlob } from "@/lib/take/db";
-import { beginClip, fetchInstagram, pullImage, pullPublicImage } from "@/lib/take/functions";
+import { beginClip, editClip, fetchInstagram, pullImage, pullPublicImage, pullReferenceVideo } from "@/lib/take/functions";
 import {
   blobToApiDataUrl,
+  blobToDataUrl,
   coverOverridePerson,
   cropHead,
   dataUrlToBlob,
@@ -68,10 +69,13 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
     voiceId,
     productBlobId,
     productNote,
+    videoRefId,
   } = draft;
   const personaIds = draft.personaIds.filter((id) => personas.some((item) => item.id === id));
   const [slot, setSlot] = useState<"start" | "end" | null>(null);
   const [overrideLinks, setOverrideLinks] = useState<Record<string, string>>({});
+  const [videoLink, setVideoLink] = useState("");
+  const [readingVideo, setReadingVideo] = useState(false);
   const [linkingPart, setLinkingPart] = useState<string | null>(null);
   const [toneFor, setToneFor] = useState("");
   const productRef = useRef<HTMLInputElement>(null);
@@ -218,6 +222,54 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
     }
   }
 
+  async function storeVideoBlob(blob: Blob) {
+    if (blob.size > 8_000_000) {
+      setError("That video is too long to use as a reference. Keep it under about 8 seconds.");
+      return;
+    }
+    const blobId = crypto.randomUUID();
+    await putBlob(blobId, blob);
+    if (videoRefId) await deleteBlob(videoRefId);
+    patch({ videoRefId: blobId });
+    setVideoLink("");
+  }
+
+  async function readVideoLink(event: FormEvent) {
+    event.preventDefault();
+    const raw = videoLink.trim();
+    if (!raw) {
+      setError("Paste a video link.");
+      return;
+    }
+    setReadingVideo(true);
+    setError("");
+    try {
+      const pulled = await pullReferenceVideo({ data: { url: raw } });
+      if (!pulled.ok) {
+        setError(pulled.error);
+        return;
+      }
+      await storeVideoBlob(dataUrlToBlob(pulled.dataUrl));
+    } catch (err) {
+      setError(errorWords(err, "Couldn’t read that video link."));
+    } finally {
+      setReadingVideo(false);
+    }
+  }
+
+  async function storeVideoFile(file: File) {
+    if (!file.type.startsWith("video/")) {
+      setError("Choose a video.");
+      return;
+    }
+    setError("");
+    try {
+      await storeVideoBlob(file);
+    } catch (err) {
+      setError(errorWords(err, "Couldn’t use that video."));
+    }
+  }
+
   async function setProduct(file: File) {
     if (!file.type.startsWith("image/")) {
       setError("Choose a product picture.");
@@ -239,8 +291,76 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
     setSlot(null);
   }
 
+  async function makeFromVideo() {
+    const blob = videoRefId ? await getBlob(videoRefId) : null;
+    if (!blob) {
+      setError("That video isn’t on this device. Paste the link again.");
+      return;
+    }
+    const people = mode === "act" ? personas.filter((person) => personaIds.includes(person.id)) : [];
+    const script = shotScript(shots, duration, toneOf);
+    const ask = [motion.trim(), description.trim(), script].filter(Boolean).join(" ");
+    const names = people.map((person) => person.name).filter(Boolean);
+    const sizes = people
+      .map((person) => bodySizeLine(person.analysis?.body?.form))
+      .filter(Boolean)
+      .join(" ");
+    const prompt = [
+      "The attached video is the reference. Follow its motion, timing, and camera.",
+      names.length ? `The people should be ${names.join(" and ")}.` : "",
+      sizes,
+      ask || "Keep the action of the reference video.",
+      productNote.trim() ? `Product: ${productNote.trim()}` : "",
+      "Change only what this asks. Keep everything else.",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    setBusy(true);
+    try {
+      const video = await blobToDataUrl(blob);
+      if (!video.startsWith("data:video/") || video.length > 12_000_000) {
+        setError("That video is too long to use as a reference. Keep it under about 8 seconds.");
+        return;
+      }
+      const started = await editClip({ data: { prompt, video } });
+      if (!started.ok) {
+        setError(started.error);
+        return;
+      }
+      const clip: Clip = {
+        id: crypto.randomUUID(),
+        name: draft.name.trim() || "Clip",
+        mode,
+        prompt,
+        status: "making",
+        error: "",
+        blobId: null,
+        thumbId: startId,
+        requestId: started.requestId,
+        createdAt: Date.now(),
+        startedAt: Date.now(),
+        frozenMs: 0,
+        stackId: "",
+        version: 1,
+        secs: duration,
+      };
+      clip.stackId = clip.id;
+      saveClips([clip, ...loadClips()]);
+      await navigate({ to: "/clips", search: { clip: clip.stackId } });
+    } catch (err) {
+      setError(errorWords(err, "The video didn’t start."));
+    } finally {
+      void refreshUsage();
+      setBusy(false);
+    }
+  }
+
   async function make() {
     setError("");
+    if (videoRefId) {
+      await makeFromVideo();
+      return;
+    }
     const script = shotScript(shots, duration, toneOf);
     const productBlob = productBlobId ? await getBlob(productBlobId) : null;
     let imageId = startId;
@@ -551,6 +671,82 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
               </button>
             ))}
           </div>
+          <form
+            className="relative mb-3"
+            onSubmit={(event) => void readVideoLink(event)}
+            onPaste={(event) => {
+              const file = [...event.clipboardData.files].find((item) =>
+                item.type.startsWith("video/"),
+              );
+              if (!file) return;
+              event.preventDefault();
+              void storeVideoFile(file);
+            }}
+          >
+            <input
+              id="video-link"
+              name="video-link"
+              aria-label="Paste video link"
+              inputMode="url"
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              placeholder="Paste video link"
+              value={videoLink}
+              onChange={(event) => setVideoLink(event.target.value)}
+              className={`h-12 w-full rounded-md border border-[#b8b8b8] bg-card pl-4 text-base placeholder:text-faint ${videoLink.trim() || readingVideo ? "pr-32" : "pr-20"}`}
+            />
+            {videoLink.trim() || readingVideo ? (
+              <button
+                type="submit"
+                disabled={readingVideo}
+                className="absolute right-0.5 top-0.5 h-11 rounded-sm bg-ink px-3 text-sm font-semibold text-card disabled:opacity-60"
+              >
+                {readingVideo ? "Reading" : "Use video"}
+              </button>
+            ) : (
+              <label
+                title="Upload a video"
+                className="absolute right-0.5 top-0.5 flex h-11 cursor-pointer items-center rounded-sm px-3 text-sm font-semibold hover:bg-paper-2"
+              >
+                File
+                <input
+                  className="sr-only"
+                  type="file"
+                  accept="video/*"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void storeVideoFile(file);
+                    event.target.value = "";
+                  }}
+                />
+              </label>
+            )}
+          </form>
+          {videoRefId ? (
+            <div className="mb-5">
+              <VideoReference blobId={videoRefId} />
+              <p className="mt-2 text-sm leading-relaxed text-muted">
+                The new clip follows this video. It can be about 8 seconds. Start and end pictures
+                are not used.
+              </p>
+              <Button
+                variant="ghost"
+                className="mt-1 px-2"
+                onClick={() => {
+                  void deleteBlob(videoRefId);
+                  patch({ videoRefId: null });
+                }}
+              >
+                Remove video
+              </Button>
+            </div>
+          ) : (
+            <p className="mb-5 text-sm leading-relaxed text-muted">
+              A Grok video or a public mp4. The new clip follows it, the same way a photo follows an
+              image link.
+            </p>
+          )}
           <Label>{mode === "frames" ? "03 Frames" : "03 Models"}</Label>
 
           {mode === "frames" ? (
@@ -874,6 +1070,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
             const old = [
               productBlobId,
               environment.blobId,
+              videoRefId,
               ...costumes.map((costume) => costume.blobId),
             ];
             for (const id of old) if (id) void deleteBlob(id);
@@ -884,6 +1081,32 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         />
       ) : null}
     </>
+  );
+}
+
+function VideoReference({ blobId }: { blobId: string }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    let revoke = "";
+    let dead = false;
+    void getBlob(blobId).then((blob) => {
+      if (!blob || dead) return;
+      revoke = URL.createObjectURL(blob);
+      setUrl(revoke);
+    });
+    return () => {
+      dead = true;
+      if (revoke) URL.revokeObjectURL(revoke);
+    };
+  }, [blobId]);
+  if (!url) return <p className="text-sm text-muted">Opening the video…</p>;
+  return (
+    <video
+      src={url}
+      controls
+      playsInline
+      className="aspect-[9/16] max-h-72 w-full rounded-md bg-ink object-contain"
+    />
   );
 }
 
