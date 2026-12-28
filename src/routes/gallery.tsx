@@ -196,6 +196,7 @@ function GalleryPage() {
         startedAt: Date.now(),
         frozenMs: 0,
         stackId: clip.stackId || clip.id,
+        secs: clip.secs,
         version: nextVersion(
           loadClips().filter((item) => (item.stackId || item.id) === (clip.stackId || clip.id)),
         ),
@@ -204,7 +205,7 @@ function GalleryPage() {
       setClips(loadClips());
       setEditNote("");
       setOpen(null);
-      setNotice("The new version is being made. You can watch it under Shoot, Video.");
+      setNotice("The new version is being made. You can watch it in Edit, under Clips.");
     } catch (err) {
       setError(errorWords(err, "The edit didn’t start."));
     } finally {

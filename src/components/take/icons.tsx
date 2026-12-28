@@ -113,3 +113,33 @@ export const DownIcon = ({ size = 20 }: Props) => (
     <path d="M5.5 9.5 12 16l6.5-6.5" />
   </Icon>
 );
+export const MoveUpIcon = ({ size = 20 }: Props) => (
+  <Icon size={size}>
+    <path d="M12 19V5.5M6.5 11 12 5.5l5.5 5.5" />
+  </Icon>
+);
+export const MoveDownIcon = ({ size = 20 }: Props) => (
+  <Icon size={size}>
+    <path d="M12 5v13.5M6.500 13l5.5 5.5 5.5-5.5" />
+  </Icon>
+);
+export const TrashIcon = ({ size = 18 }: Props) => (
+  <Icon size={size}>
+    <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5" />
+  </Icon>
+);
+export const DownloadIcon = ({ size = 20 }: Props) => (
+  <Icon size={size}>
+    <path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5M4.5 15.5v3A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5v-3" />
+  </Icon>
+);
+export const UploadIcon = ({ size = 20 }: Props) => (
+  <Icon size={size}>
+    <path d="M12 15.5v-11M7.5 8.5 12 4l4.5 4.5M4.5 15.5v3A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5v-3" />
+  </Icon>
+);
+export const EditPenIcon = ({ size = 18 }: Props) => (
+  <Icon size={size}>
+    <path d="M4.5 19.5l1-4L16 5l3 3L8.5 18.500z" />
+  </Icon>
+);

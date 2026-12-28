@@ -1403,7 +1403,7 @@ async function downloadVideo(url: string): Promise<string> {
   const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
   if (!response.ok) throw new Error("Couldn’t download the video.");
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > 14_000_000) throw new Error("That video is too large to keep on this device.");
+  if (bytes.byteLength > 30_000_000) throw new Error("That video is too large to keep on this device.");
   const mime = (response.headers.get("content-type") ?? "video/mp4").split(";")[0] || "video/mp4";
   return bytesToDataUrl(bytes, mime.startsWith("video/") ? mime : "video/mp4");
 }
@@ -1413,7 +1413,7 @@ export const beginClip = createServerFn({ method: "POST" })
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Missing clip.");
     const record = input as { prompt?: unknown; image?: unknown; end?: unknown; duration?: unknown; references?: unknown };
-    const prompt = typeof record.prompt === "string" ? record.prompt.trim().slice(0, 1200) : "";
+    const prompt = typeof record.prompt === "string" ? record.prompt.trim().slice(0, 4000) : "";
     if (!prompt) throw new Error("Add a line for the motion, or a script.");
     const image = typeof record.image === "string" ? assertDataUrl(record.image, "Start frame") : "";
     if (!image) throw new Error("Choose a start photograph.");
@@ -1424,7 +1424,8 @@ export const beginClip = createServerFn({ method: "POST" })
           .slice(0, 4)
           .map((url) => assertDataUrl(url, "Reference"))
       : [];
-    const duration = record.duration === 10 ? 10 : 6;
+    const asked = Math.round(Number(record.duration));
+    const duration = asked >= 1 && asked <= 15 ? asked : 10;
     return { prompt, image, end, duration, references };
   })
   .handler(async ({ data, context }) => {
@@ -1444,6 +1445,11 @@ export const beginClip = createServerFn({ method: "POST" })
       ? { ...withEnd, reference_images: data.references.map((url) => ({ url })) }
       : withEnd;
     let result = await xai("/videos/generations", { model: "grok-imagine-video-1.5", ...withRefs }, 60_000);
+    if (!result.ok && data.prompt.length > 1200 && /prompt|too long|length|characters/i.test(result.error)) {
+      // A long shot list may be more than the model reads. Try once with the old limit.
+      const short = { ...withRefs, prompt: data.prompt.slice(0, 1200) };
+      result = await xai("/videos/generations", { model: "grok-imagine-video-1.5", ...short }, 60_000);
+    }
     if (!result.ok && data.references.length && /reference|unknown|extra|invalid/i.test(result.error)) {
       result = await xai("/videos/generations", { model: "grok-imagine-video-1.5", ...withEnd }, 60_000);
     }

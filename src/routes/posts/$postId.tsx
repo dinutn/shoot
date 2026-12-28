@@ -48,7 +48,7 @@ import {
   downloadBlob,
   fileToJpegBlob,
 } from "@/lib/take/images";
-import { readStep, useCurrentShoot, type Step } from "@/lib/take/current";
+import { readStep, useCurrentShoot, type Step, useKind } from "@/lib/take/current";
 import { useStudio } from "@/lib/take/store";
 import { onResume } from "@/lib/take/resume";
 import {
@@ -77,6 +77,8 @@ import {
   type ScenePartId,
 } from "@/lib/take/types";
 import { LeftToday } from "@/components/take/account";
+import { EmptyBox } from "@/components/take/parts";
+import { KindSwitch } from "@/components/take/kind-switch";
 import { errorWords, refreshUsage } from "@/lib/take/usage";
 
 export const Route = createFileRoute("/posts/$postId")({
@@ -218,7 +220,10 @@ function PostStudio({ postId }: { postId: string }) {
   const resumeRef = useRef<() => void>(() => undefined);
   const stopRequested = useRef(false);
 
-  useEffect(() => remember(postId), [postId, remember]);
+  useEffect(() => {
+    remember(postId);
+    useKind.getState().use("photo");
+  }, [postId, remember]);
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [search.step]);
@@ -1121,6 +1126,7 @@ function PostStudio({ postId }: { postId: string }) {
           title="Review & refine."
           lede="Compare your photos and pick the ones for your post."
         />
+        <KindSwitch kind="photo" />
         <div className="grid gap-5">
           {messages}
           {frames.length === 0 ? (
@@ -1877,24 +1883,6 @@ function PostStudio({ postId }: { postId: string }) {
       ) : null}
       {undoBar}
     </>
-  );
-}
-
-function EmptyBox({
-  title,
-  body,
-  children,
-}: {
-  title: string;
-  body: string;
-  children?: React.ReactNode;
-}) {
-  return (
-    <div className="flex flex-col items-center gap-1 rounded-lg border border-dashed border-[#b8b8b8] px-5 py-8 text-center">
-      <p className="text-base font-semibold">{title}</p>
-      <p className="mb-3 text-[13px] leading-[18px] text-muted">{body}</p>
-      {children}
-    </div>
   );
 }
 

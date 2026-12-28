@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v76**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v77**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -19,7 +19,7 @@ The layout is responsive: one column on a phone, and two columns from the `lg` w
 
 A frame with `keep: false` stays out of the post, the share and the download. Removing a picture waits five seconds for Undo (`useUndo`).
 
-Next stages, not built yet: shot-by-shot editor with a tone, seconds and product switch per shot; 1 to 15 second clips; sending the saved voice’s sound with a clip; studio light setups; product in photo shoots; test photo for the likeness score; gallery search, filters and favourites; Instagram connection; Google Drive.
+Next stages, not built yet: Post step for a clip; sending the saved voice’s sound with a clip; studio light setups; product in photo shoots; test photo for the likeness score; gallery search, filters and favourites; Instagram connection; Google Drive.
 
 ## Sign-in and daily limits
 
@@ -62,7 +62,11 @@ If a published app can't charge visitors' own credits, tell the owner so and lea
 | [src/routes/index.tsx](src/routes/index.tsx) | Desk. Start a shoot, recent activity. |
 | [src/routes/people/$personaId.tsx](src/routes/people/$personaId.tsx) | A model. The overview, then `?item=face|body|defaults|voice|measurements`. |
 | [src/routes/posts/$postId.tsx](src/routes/posts/$postId.tsx) | One shoot, in three steps: Shoot, Edit, Post. |
-| [src/routes/video.tsx](src/routes/video.tsx) | Start/end clip, or Act with people, place, costume, description, and a pasted table. |
+| [src/routes/video.tsx](src/routes/video.tsx) | Shoot, for clips: start and end, or models. `?shots=true` opens the shot editor. |
+| [src/routes/clips.tsx](src/routes/clips.tsx) | Edit, for clips: watch, change, share, versions. A new clip opens here. |
+| [src/lib/take/shots.ts](src/lib/take/shots.ts) | Shot list: timing, reading Excel, CSV or pasted rows, and the script sent to the model. |
+| [src/lib/take/clip-draft.ts](src/lib/take/clip-draft.ts) | Everything typed on the video page, saved as you type. |
+| [src/lib/take/clip-watch.ts](src/lib/take/clip-watch.ts) | Finishes clips from any screen. Mounted once in the shell. |
 | [src/routes/gallery.tsx](src/routes/gallery.tsx) | Pictures and clips on this phone. Share, download, delete. |
 | [src/lib/take/functions.ts](src/lib/take/functions.ts) | Server functions. Reading, still generation, video start. |
 | [src/lib/take/usage.server.ts](src/lib/take/usage.server.ts) | Daily limits per person. |
@@ -119,8 +123,11 @@ The persona page has no prose fields for face, hair, brief, or identity. Do not 
 ## Video
 
 - **Start and end** animates between two finished photographs. Motion describes the movement.
-- **Act** uses selected personas. Description is free text. Table is a pasted sheet of character, action, dialogue, and camera. Tab- or pipe-separated rows with those headers are turned into sentences. A bad paste is sent as raw text.
-- Description and Table currently also apply to Start and end. Act environment and costume use the same override cards as a post.
+- **Models** (Act in the code) uses one or two selected models.
+- **Shot list**: each shot has a character, seconds, action, dialogue, tone, camera and a product switch. The clip is as long as its shots add up to, up to 15 seconds, unless a length is chosen. Shots past the end are left out of the script.
+- Making a clip opens it in Edit. Clips never render on the Shoot page. The Edit and Shoot tabs return to clips or photos, whichever was used last.
+- Grok changes clips of up to 8.7 seconds only, so longer ones offer the shots instead.
+- Scene and Shot list also apply to Start and end. Act environment and costume use the same override cards as a post.
 
 ## Version and checks
 
@@ -138,6 +145,5 @@ Recorded from the v70 audit, minus what v72 fixed. Not built.
 - A shoot summary should show which variables are still the reference and which are overridden, including whether the costume picture actually fit.
 - Four look switches can contradict a costume or a makeup default.
 - Match scores and body sizes are shown without a short legend.
-- Video does not preview the parsed table.
-- The Act prompt is cut at 1,100 characters, so later rows of a long table can be lost.
+- The longest prompt the video model accepts is not known. The app sends up to 4,000 characters, and tries once more with 1,200 if the model says it is too long.
 - A saved voice reaches a clip by name only. Its sound is not sent.

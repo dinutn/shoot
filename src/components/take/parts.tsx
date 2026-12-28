@@ -441,3 +441,21 @@ export function UndoBar({ text, onUndo }: { text: string; onUndo: () => void }) 
     document.body,
   );
 }
+
+export function EmptyBox({
+  title,
+  body,
+  children,
+}: {
+  title: string;
+  body: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-1 rounded-lg border border-dashed border-[#b8b8b8] px-5 py-8 text-center">
+      <p className="text-base font-semibold">{title}</p>
+      <p className="mb-3 text-[13px] leading-[18px] text-muted">{body}</p>
+      {children}
+    </div>
+  );
+}

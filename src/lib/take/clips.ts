@@ -1,4 +1,5 @@
 import { spaceName } from "@/lib/take/space";
+
 export const CLIPS_KEY = "shoot-clips-v1";
 
 export type ClipStatus = "making" | "paused" | "stopped" | "ready" | "error";
@@ -18,6 +19,8 @@ export type Clip = {
   frozenMs: number;
   stackId: string;
   version: number;
+  /** The length asked for. Clips made before v77 don’t have it. */
+  secs?: number;
 };
 
 export function loadClips(): Clip[] {
@@ -47,6 +50,7 @@ export function loadClips(): Clip[] {
         frozenMs: clip.frozenMs ?? 0,
         stackId: clip.stackId || id,
         version: typeof clip.version === "number" && clip.version > 0 ? clip.version : 1,
+        secs: typeof clip.secs === "number" ? clip.secs : undefined,
       };
     });
   } catch {
@@ -57,6 +61,16 @@ export function loadClips(): Clip[] {
 export function saveClips(clips: Clip[]) {
   localStorage.setItem(spaceName(CLIPS_KEY), JSON.stringify(clips.slice(0, 24)));
   if (typeof window !== "undefined") window.dispatchEvent(new Event("shoot-clips"));
+}
+
+/** Run `listener` whenever the saved clips change, here or in another tab. */
+export function clipsChanged(listener: () => void): () => void {
+  window.addEventListener("shoot-clips", listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    window.removeEventListener("shoot-clips", listener);
+    window.removeEventListener("storage", listener);
+  };
 }
 
 export function clipStacks(clips: Clip[]): Clip[][] {

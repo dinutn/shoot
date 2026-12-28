@@ -3,115 +3,81 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { OverrideCard } from "@/components/take/override-card";
 import { CrossIcon } from "@/components/take/icons";
-import { Choice } from "@/components/take/parts";
+import { Choice, ConfirmBox } from "@/components/take/parts";
+import { ShotEditor, ShotSummary } from "@/components/take/shot-list";
 import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
 import { getBlob, putBlob, deleteBlob } from "@/lib/take/db";
-import {
-  beginClip,
-  editClip,
-  fetchInstagram,
-  pullImage,
-  pullPublicImage,
-  readClip,
-} from "@/lib/take/functions";
+import { beginClip, fetchInstagram, pullImage, pullPublicImage } from "@/lib/take/functions";
 import {
   blobToApiDataUrl,
-  blobToDataUrl,
   coverOverridePerson,
   cropHead,
   dataUrlToBlob,
-  downloadBlob,
   fileToJpegBlob,
 } from "@/lib/take/images";
 import { instagramTarget } from "@/lib/take/ig-parse";
 import { useStudio } from "@/lib/take/store";
-import { clipStacks, loadClips, saveClips, type Clip } from "@/lib/take/clips";
+import { emptyDraft, filledShots, useClipDraft, type ClipDraft } from "@/lib/take/clip-draft";
+import { useKind } from "@/lib/take/current";
+import { CLIP_LENGTHS, clipLength, shotScript, totalSecs } from "@/lib/take/shots";
+import { loadClips, saveClips, type Clip } from "@/lib/take/clips";
 import {
   emptyCostume,
-  emptyOverrides,
   photosOf,
-  versionName,
-  nextVersion,
   bodySizeLine,
   viewScore,
   VOICE_TONES,
   type PersonaCostume,
   type SceneOverride,
-  type VoiceTone,
 } from "@/lib/take/types";
 import { LeftToday } from "@/components/take/account";
 import { errorWords, refreshUsage } from "@/lib/take/usage";
 
 export const Route = createFileRoute("/video")({
   component: VideoPage,
+  validateSearch: (search: Record<string, unknown>): { shots?: boolean } =>
+    search.shots ? { shots: true } : {},
 });
 
-function readTable(raw: string): string {
-  const text = raw.trim();
-  if (!text) return "";
-  const rows = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      if (line.includes("\t")) return line.split("\t").map((cell) => cell.trim());
-      if (line.includes("|"))
-        return line
-          .split("|")
-          .map((cell) => cell.trim())
-          .filter(Boolean);
-      return [line];
-    })
-    .filter((row) => !row.every((cell) => /^[-:]+$/.test(cell)));
-  if (rows.length < 2 || (rows[0]?.length ?? 0) < 2) return text;
-  const known = ["character", "action", "dialogue", "dialog", "camera"];
-  const hasHeader = rows[0].some((cell) => known.some((word) => cell.toLowerCase().includes(word)));
-  const labels = hasHeader ? rows[0] : ["Character", "Action", "Dialogue", "Camera"];
-  const body = hasHeader ? rows.slice(1) : rows;
-  const lines = body
-    .map((row) =>
-      row
-        .map((cell, index) => (cell ? `${labels[index] || `Column ${index + 1}`}: ${cell}` : ""))
-        .filter(Boolean)
-        .join(". "),
-    )
-    .filter(Boolean);
-  return lines.join(" ") || text;
+function VideoPage() {
+  const { shots: editingShots } = Route.useSearch();
+  const draft = useClipDraft((state) => state.draft);
+  const openDraft = useClipDraft((state) => state.open);
+  useEffect(() => {
+    openDraft();
+    useKind.getState().use("clip");
+  }, [openDraft]);
+  if (!draft) return <p className="text-sm text-muted">Opening your clip…</p>;
+  return <ClipForm draft={draft} editingShots={Boolean(editingShots)} />;
 }
 
-function VideoPage() {
+function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boolean }) {
   const navigate = useNavigate();
   const posts = useStudio((state) => state.posts);
   const personas = useStudio((state) => state.personas);
-  const [mode, setMode] = useState<"frames" | "act">("frames");
-  const [startId, setStartId] = useState<string | null>(null);
-  const [endId, setEndId] = useState<string | null>(null);
+  const patch = useClipDraft((state) => state.patch);
+  const {
+    mode,
+    motion,
+    description,
+    environment,
+    costumes,
+    tone,
+    voiceId,
+    productBlobId,
+    productNote,
+  } = draft;
+  const personaIds = draft.personaIds.filter((id) => personas.some((item) => item.id === id));
   const [slot, setSlot] = useState<"start" | "end" | null>(null);
-  const [motion, setMotion] = useState("");
-  const [description, setDescription] = useState("");
-  const [personaIds, setPersonaIds] = useState<string[]>([]);
-  const [environment, setEnvironment] = useState<SceneOverride>(() => emptyOverrides()[0]);
-  const [costumes, setCostumes] = useState<PersonaCostume[]>([]);
   const [overrideLinks, setOverrideLinks] = useState<Record<string, string>>({});
   const [linkingPart, setLinkingPart] = useState<string | null>(null);
-  const [duration, setDuration] = useState<6 | 10>(6);
-  const [clipName, setClipName] = useState("");
-  const [table, setTable] = useState("");
-  const [tone, setTone] = useState<VoiceTone | "">("");
-  const [voiceId, setVoiceId] = useState<string | null>(null);
-  const [productUrl, setProductUrl] = useState<string | null>(null);
-  const [productBlob, setProductBlob] = useState<Blob | null>(null);
-  const [productNote, setProductNote] = useState("");
+  const [toneFor, setToneFor] = useState("");
   const productRef = useRef<HTMLInputElement>(null);
-  const [clips, setClips] = useState<Clip[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [editNotes, setEditNotes] = useState<Record<string, string>>({});
-  const [editing, setEditing] = useState("");
-  const [stackAt, setStackAt] = useState<Record<string, number>>({});
+  const [confirmNew, setConfirmNew] = useState(false);
 
   const frames = posts.flatMap((post) =>
     post.frames
@@ -119,180 +85,34 @@ function VideoPage() {
       .map((frame) => ({ id: frame.id, blobId: frame.blobId, title: post.title })),
   );
 
-  useEffect(() => {
-    setClips(loadClips());
-  }, []);
+  // A photo picked earlier may have been deleted since.
+  const still = (id: string | null) => (frames.some((frame) => frame.blobId === id) ? id : null);
+  const startId = still(draft.startId);
+  const endId = still(draft.endId);
+  const shots = filledShots(draft);
+  const duration = clipLength(shots, draft.length);
 
-  useEffect(() => {
-    const pending = clips.filter((clip) => clip.status === "making" && clip.requestId);
-    if (!pending.length) return;
-    let cancel = false;
-    const tick = async () => {
-      for (const clip of pending) {
-        if (cancel) return;
-        const result = await readClip({ data: { requestId: clip.requestId } }).catch(() => null);
-        if (!result || cancel) continue;
-        if (!result.ok) {
-          update(clip.id, { status: "error", error: result.error });
-          void refreshUsage();
-          continue;
-        }
-        if (result.status !== "ready") continue;
-        const blobId = crypto.randomUUID();
-        await putBlob(blobId, dataUrlToBlob(result.dataUrl));
-        update(clip.id, { status: "ready", blobId, error: "" });
-      }
-    };
-    void tick();
-    const timer = window.setInterval(() => void tick(), 4000);
-    return () => {
-      cancel = true;
-      window.clearInterval(timer);
-    };
-  }, [clips]);
+  const chosen = personas.filter((person) => personaIds.includes(person.id));
+  const speakers = mode === "act" ? chosen : [];
+  const each = speakers.length > 1;
+  const speaking = speakers.find((person) => person.id === toneFor) ?? speakers[0];
 
-  function update(id: string, patch: Partial<Clip>) {
-    setClips((current) => {
-      const next = current.map((clip) => {
-        if (clip.id !== id) return clip;
-        if (clip.status === "stopped" && patch.status !== "stopped") return clip;
-        if (clip.status === "paused" && (patch.status === "ready" || patch.status === "error"))
-          return clip;
-        return { ...clip, ...patch };
-      });
-      saveClips(next);
-      return next;
-    });
+  /** The tone a character uses in shots set to Default. */
+  function toneOf(character: string): string {
+    const person = personas.find(
+      (item) => item.name.trim().toLowerCase() === character.trim().toLowerCase(),
+    );
+    const own = each ? (person ? draft.tones[person.id] : "") : tone;
+    return own || person?.voices.find((voice) => voice.isDefault)?.tone || "";
   }
 
-  function pauseClip(clip: Clip) {
-    update(clip.id, {
-      status: "paused",
-      frozenMs: clip.frozenMs + Math.max(0, Date.now() - clip.startedAt),
-    });
+  function setCostumes(update: (current: PersonaCostume[]) => PersonaCostume[]) {
+    patch((current) => ({ costumes: update(current.costumes) }));
   }
-
-  function resumeClip(clip: Clip) {
-    update(clip.id, { status: "making", startedAt: Date.now() });
-  }
-
-  function stopClip(id: string) {
-    update(id, { status: "stopped", error: "" });
-  }
-
-  async function fileFor(clip: Clip): Promise<File | null> {
-    if (!clip.blobId) return null;
-    const blob = await getBlob(clip.blobId);
-    if (!blob) return null;
-    const safe =
-      clip.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "") || "clip";
-    return new File([blob], `studio-${safe}.mp4`, { type: blob.type || "video/mp4" });
-  }
-
-  async function downloadClip(clip: Clip) {
-    const file = await fileFor(clip);
-    if (!file) {
-      setError("That clip isn’t on this device.");
-      return;
-    }
-    downloadBlob(file, file.name);
-    setError("");
-  }
-
-  async function postClip(clip: Clip) {
-    setError("");
-    setNotice("");
-    const file = await fileFor(clip);
-    if (!file) {
-      setError("That clip isn’t on this device.");
-      return;
-    }
-    try {
-      if (navigator.canShare?.({ files: [file] })) {
-        await navigator.share({ files: [file], title: clip.name || "STUDIO" });
-        setNotice("Finish the post in Instagram.");
-        return;
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(errorWords(err, "Couldn’t hand the clip to Instagram."));
-      return;
-    }
-    setError("This device can’t share a video. Download it and add it in Instagram.");
-  }
-
-  async function reviseClip(clip: Clip) {
-    const note = (editNotes[clip.id] ?? "").trim();
-    if (!note) {
-      setError("Write what to change.");
-      return;
-    }
-    if (!clip.blobId) {
-      setError("That clip isn’t on this device.");
-      return;
-    }
-    setEditing(clip.id);
-    setError("");
-    setNotice("");
-    try {
-      const blob = await getBlob(clip.blobId);
-      if (!blob) {
-        setError("That clip isn’t on this device.");
-        return;
-      }
-      if (blob.size > 8_000_000) {
-        setError("That clip is too long to edit. Edits work up to about 8 seconds.");
-        return;
-      }
-      const started = await editClip({ data: { prompt: note, video: await blobToDataUrl(blob) } });
-      if (!started.ok) {
-        setError(started.error);
-        return;
-      }
-      const next: Clip = {
-        id: crypto.randomUUID(),
-        name: clip.name,
-        mode: clip.mode,
-        prompt: note,
-        status: "making",
-        error: "",
-        blobId: null,
-        thumbId: clip.thumbId,
-        requestId: started.requestId,
-        createdAt: Date.now(),
-        startedAt: Date.now(),
-        frozenMs: 0,
-        stackId: clip.stackId || clip.id,
-        version: nextVersion(
-          clips.filter((item) => (item.stackId || item.id) === (clip.stackId || clip.id)),
-        ),
-      };
-      setClips((current) => {
-        const saved = [next, ...current].slice(0, 24);
-        saveClips(saved);
-        return saved;
-      });
-      setEditNotes((current) => ({ ...current, [clip.id]: "" }));
-    } catch (err) {
-      setError(errorWords(err, "The edit didn’t start."));
-    } finally {
-      setEditing("");
-    }
-  }
-
-  async function deleteClip(clip: Clip) {
-    if (clip.status === "making" || clip.status === "paused") {
-      update(clip.id, { status: "stopped", error: "" });
-    }
-    if (clip.blobId) await deleteBlob(clip.blobId);
-    setClips((current) => {
-      const next = current.filter((item) => item.id !== clip.id);
-      saveClips(next);
-      return next;
-    });
+  function setEnvironment(update: SceneOverride | ((current: SceneOverride) => SceneOverride)) {
+    patch((current) => ({
+      environment: typeof update === "function" ? update(current.environment) : update,
+    }));
   }
 
   async function storeActImage(id: string, blob: Blob, sourceUrl = "") {
@@ -398,25 +218,31 @@ function VideoPage() {
     }
   }
 
-  function setProduct(file: File) {
+  async function setProduct(file: File) {
     if (!file.type.startsWith("image/")) {
       setError("Choose a product picture.");
       return;
     }
-    if (productUrl) URL.revokeObjectURL(productUrl);
-    setProductBlob(file);
-    setProductUrl(URL.createObjectURL(file));
     setError("");
+    try {
+      const blobId = crypto.randomUUID();
+      await putBlob(blobId, await fileToJpegBlob(file, 1600, 0.9));
+      if (productBlobId) await deleteBlob(productBlobId);
+      patch({ productBlobId: blobId });
+    } catch (err) {
+      setError(errorWords(err, "Couldn’t use that picture."));
+    }
   }
 
   function chooseFrame(blobId: string) {
-    if (slot === "end") setEndId(blobId);
-    else setStartId(blobId);
+    patch(slot === "end" ? { endId: blobId } : { startId: blobId });
     setSlot(null);
   }
 
   async function make() {
     setError("");
+    const script = shotScript(shots, duration, toneOf);
+    const productBlob = productBlobId ? await getBlob(productBlobId) : null;
     let imageId = startId;
     let endImage = endId;
     let prompt = motion.trim();
@@ -431,8 +257,8 @@ function VideoPage() {
         setError("Choose a person who has a face photo.");
         return;
       }
-      if (!description.trim() && !table.trim()) {
-        setError("Add a description or paste the table.");
+      if (!description.trim() && !shots.length) {
+        setError("Describe the scene or add a shot.");
         return;
       }
       imageId = face.blobId;
@@ -453,13 +279,13 @@ function VideoPage() {
         );
         return;
       }
-      prompt = [description.trim(), readTable(table)].filter(Boolean).join(" ");
+      prompt = [description.trim(), script].filter(Boolean).join(" ");
     } else if (!imageId) {
       setError("Choose a start picture.");
       return;
     } else {
       prompt =
-        [motion.trim(), description.trim(), readTable(table)].filter(Boolean).join(" ") ||
+        [motion.trim(), description.trim(), script].filter(Boolean).join(" ") ||
         "A short natural movement, as if the camera kept rolling for a few seconds. Same person, same clothes, same place.";
     }
     if (!imageId) {
@@ -471,7 +297,16 @@ function VideoPage() {
     const voice =
       voices.find((item) => item.id === voiceId) ?? voices.find((item) => item.isDefault);
     const spoken = [
-      tone || voice ? `Tone of voice: ${tone || voice?.tone}.` : "",
+      !shots.length && !each && (tone || voice) ? `Tone of voice: ${tone || voice?.tone}.` : "",
+      !shots.length && each
+        ? speakers
+            .map((person) => {
+              const own = toneOf(person.name);
+              return own ? `${person.name} speaks in a ${own} tone.` : "";
+            })
+            .filter(Boolean)
+            .join(" ")
+        : "",
       voice ? `Speak as the saved voice ${voice.name}.` : "",
     ]
       .filter(Boolean)
@@ -525,7 +360,7 @@ function VideoPage() {
           hide: true,
         });
       }
-      const viewText = `${description} ${table}`;
+      const viewText = `${description} ${shots.map((shot) => `${shot.camera} ${shot.action}`).join(" ")}`;
       for (const person of people) {
         const body = photosOf(person, "body")
           .map((photo, index) => ({ photo, index, score: viewScore(photo.view, viewText) }))
@@ -587,8 +422,7 @@ function VideoPage() {
         "Show them in the scene. The start photograph is a face, not the place and not the clothes.",
       ]
         .filter(Boolean)
-        .join(" ")
-        .slice(0, 1100);
+        .join(" ");
     }
     if (productBlob) {
       const use = productNote.trim() || "Use this product naturally in the scene.";
@@ -603,7 +437,6 @@ function VideoPage() {
       prompt += ` Product: ${productNote.trim()}`;
     }
     if (mode !== "act") prompt = `${prompt} ${referenceLines.join(" ")}`.trim();
-    prompt = prompt.slice(0, 1200);
     const startBlob = await getBlob(imageId);
     if (!startBlob) {
       setError("That photograph isn’t on this device.");
@@ -624,7 +457,7 @@ function VideoPage() {
       }
       const clip: Clip = {
         id: crypto.randomUUID(),
-        name: clipName.trim() || (mode === "act" ? "Act" : "Clip"),
+        name: draft.name.trim() || (mode === "act" ? "Act" : "Clip"),
         mode,
         prompt,
         status: "making",
@@ -637,13 +470,11 @@ function VideoPage() {
         frozenMs: 0,
         stackId: "",
         version: 1,
+        secs: duration,
       };
       clip.stackId = clip.id;
-      setClips((current) => {
-        const next = [clip, ...current].slice(0, 12);
-        saveClips(next);
-        return next;
-      });
+      saveClips([clip, ...loadClips()]);
+      await navigate({ to: "/clips", search: { clip: clip.stackId } });
     } catch (err) {
       setError(errorWords(err, "The video didn’t start."));
     } finally {
@@ -651,6 +482,29 @@ function VideoPage() {
       setBusy(false);
     }
   }
+
+  const total = totalSecs(shots);
+  const over = shots.length ? total - duration : 0;
+  const lengthNote =
+    over > 0
+      ? `Shots add up to ${total} sec${draft.length ? "" : `. Clips can be up to ${duration} sec`}, so the last ${over} sec will be cut.`
+      : over < 0
+        ? `Shots add up to ${total} sec, so the last shot will run ${-over} sec longer.`
+        : "";
+
+  if (editingShots)
+    return (
+      <ShotEditor
+        shots={draft.shots}
+        length={draft.length}
+        people={(mode === "act" && chosen.length ? chosen : personas.slice(0, 3)).map((person) =>
+          person.name.trim(),
+        )}
+        hasProduct={Boolean(productBlobId || productNote.trim())}
+        toneOf={toneOf}
+        onShots={(update) => patch((current) => ({ shots: update(current.shots) }))}
+      />
+    );
 
   return (
     <>
@@ -662,7 +516,14 @@ function VideoPage() {
         <div>
           <Label>01 Create</Label>
           <div className="mb-5 grid grid-cols-2 gap-2">
-            <Choice explore on={false} onClick={() => void navigate({ to: "/shoot" })}>
+            <Choice
+              explore
+              on={false}
+              onClick={() => {
+                useKind.getState().use("photo");
+                void navigate({ to: "/shoot" });
+              }}
+            >
               Image
             </Choice>
             <Choice explore on onClick={() => undefined}>
@@ -682,7 +543,7 @@ function VideoPage() {
                 type="button"
                 aria-pressed={mode === id}
                 data-explore=""
-                onClick={() => setMode(id)}
+                onClick={() => patch({ mode: id })}
                 className={`rounded-lg border bg-card p-3 text-left ${mode === id ? "border-ink ring-[1.5px] ring-ink" : "border-line"}`}
               >
                 <span className="block text-[15px] font-semibold leading-5">{title}</span>
@@ -702,13 +563,13 @@ function VideoPage() {
                   label="Start"
                   blobId={startId}
                   onOpen={() => setSlot("start")}
-                  onClear={() => setStartId(null)}
+                  onClear={() => patch({ startId: null })}
                 />
                 <FrameSlot
                   label="End"
                   blobId={endId}
                   onOpen={() => setSlot("end")}
-                  onClear={() => setEndId(null)}
+                  onClear={() => patch({ endId: null })}
                 />
               </div>
               {slot ? (
@@ -760,7 +621,7 @@ function VideoPage() {
                   value={motion}
                   maxLength={400}
                   placeholder="She turns toward the window and the pallu shifts."
-                  onChange={(event) => setMotion(event.target.value)}
+                  onChange={(event) => patch({ motion: event.target.value })}
                 />
               </div>
             </section>
@@ -779,11 +640,11 @@ function VideoPage() {
                         aria-pressed={on}
                         className={`min-h-11 rounded-full border px-3 text-sm ${on ? "border-ink bg-ink text-paper" : "border-line"}`}
                         onClick={() =>
-                          setPersonaIds((current) =>
-                            current.includes(person.id)
-                              ? current.filter((id) => id !== person.id)
-                              : [...current, person.id].slice(0, 2),
-                          )
+                          patch({
+                            personaIds: on
+                              ? personaIds.filter((id) => id !== person.id)
+                              : [...personaIds, person.id].slice(0, 2),
+                          })
                         }
                       >
                         {person.name}
@@ -793,7 +654,7 @@ function VideoPage() {
                 })}
               </ul>
               <ActLook
-                people={personas.filter((person) => personaIds.includes(person.id))}
+                people={chosen}
                 environment={environment}
                 costumes={costumes}
                 links={overrideLinks}
@@ -832,12 +693,16 @@ function VideoPage() {
                   );
                   if (!file) return;
                   event.preventDefault();
-                  setProduct(file);
+                  void setProduct(file);
                 }}
                 className="flex size-28 shrink-0 items-center justify-center overflow-hidden rounded-md border border-dashed border-line bg-paper-2 text-center text-sm text-muted"
               >
-                {productUrl ? (
-                  <img src={productUrl} alt="" className="size-full object-cover" />
+                {productBlobId ? (
+                  <BlobImage
+                    blobId={productBlobId}
+                    alt="Product"
+                    className="size-full object-cover"
+                  />
                 ) : (
                   "Add product"
                 )}
@@ -849,7 +714,7 @@ function VideoPage() {
                   value={productNote}
                   maxLength={300}
                   placeholder="She holds the bottle and turns the label to the camera."
-                  onChange={(event) => setProductNote(event.target.value)}
+                  onChange={(event) => patch({ productNote: event.target.value })}
                 />
               </div>
             </div>
@@ -860,18 +725,17 @@ function VideoPage() {
               accept="image/*"
               onChange={(event) => {
                 const file = event.target.files?.[0];
-                if (file) setProduct(file);
+                if (file) void setProduct(file);
                 event.target.value = "";
               }}
             />
-            {productUrl ? (
+            {productBlobId ? (
               <Button
                 variant="ghost"
                 className="mt-2 px-2"
                 onClick={() => {
-                  if (productUrl) URL.revokeObjectURL(productUrl);
-                  setProductUrl(null);
-                  setProductBlob(null);
+                  void deleteBlob(productBlobId);
+                  patch({ productBlobId: null });
                 }}
               >
                 Remove product
@@ -886,68 +750,103 @@ function VideoPage() {
               value={description}
               maxLength={500}
               placeholder="Describe the scene and what happens in it"
-              onChange={(event) => setDescription(event.target.value)}
+              onChange={(event) => patch({ description: event.target.value })}
             />
           </div>
-          <div className="mb-4">
-            <Label>06 Shot list</Label>
-            <p className="mb-2 px-1 text-[13px] leading-[18px] text-muted">
-              Paste rows from Excel: character, action, dialogue, camera.
-            </p>
-            <TextArea
-              id="table"
-              aria-label="Shot list"
-              value={table}
-              maxLength={1200}
-              placeholder={
-                "Character\tAction\tDialogue\tCamera\nRaji\tturns and laughs\tcome here\tslow push in"
-              }
-              onChange={(event) => setTable(event.target.value)}
-            />
-          </div>
-          <div className="mb-4">
+          <ShotSummary
+            shots={shots}
+            length={draft.length}
+            hasProduct={Boolean(productBlobId || productNote.trim())}
+            toneOf={toneOf}
+            onShots={(next) => patch({ shots: next })}
+          />
+        </div>
+        <div className="lg:sticky lg:top-24">
+          <div className="mb-5">
             <Label>07 Tone of voice</Label>
+            <p className="mb-2.5 px-1 text-[13px] leading-[18px] text-muted">
+              Used in every shot set to Default.
+            </p>
+            {each ? (
+              <div className="mb-2.5 grid grid-cols-2 gap-2">
+                {speakers.map((person) => (
+                  <Choice
+                    key={person.id}
+                    explore
+                    on={person.id === speaking?.id}
+                    className="truncate"
+                    onClick={() => setToneFor(person.id)}
+                  >
+                    {person.name}
+                  </Choice>
+                ))}
+              </div>
+            ) : null}
             <div className="flex flex-wrap gap-2">
-              {VOICE_TONES.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={tone === item.id}
-                  className={`min-h-11 rounded-full border px-3 text-sm ${tone === item.id ? "border-ink bg-ink text-paper" : "border-line"}`}
-                  onClick={() => setTone((current) => (current === item.id ? "" : item.id))}
-                >
-                  {item.label}
-                </button>
-              ))}
+              {VOICE_TONES.map((item) => {
+                const current = each && speaking ? draft.tones[speaking.id] : tone;
+                const next = current === item.id ? "" : item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={current === item.id}
+                    className={`min-h-11 rounded-full border px-3 text-sm ${current === item.id ? "border-ink bg-ink text-paper" : "border-line"}`}
+                    onClick={() =>
+                      patch(
+                        each && speaking
+                          ? { tones: { ...draft.tones, [speaking.id]: next } }
+                          : { tone: next },
+                      )
+                    }
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
           <VoicePick
-            personas={
-              mode === "act"
-                ? personas.filter((person) => personaIds.includes(person.id))
-                : personas
-            }
+            personas={mode === "act" ? chosen : personas}
             voiceId={voiceId}
-            onPick={setVoiceId}
+            onPick={(id) => patch({ voiceId: id })}
           />
           <div className="mb-4">
             <FieldLabel htmlFor="clip-name">Name</FieldLabel>
             <TextField
               id="clip-name"
-              value={clipName}
+              value={draft.name}
               maxLength={60}
               placeholder="Window turn"
-              onChange={(event) => setClipName(event.target.value)}
+              onChange={(event) => patch({ name: event.target.value })}
             />
           </div>
-          <Label>08 Length</Label>
-          <div className="mb-5 grid grid-cols-2 gap-2">
-            <Choice on={duration === 6} onClick={() => setDuration(6)}>
-              6 sec
-            </Choice>
-            <Choice on={duration === 10} onClick={() => setDuration(10)}>
-              10 sec
-            </Choice>
+          <div className="mb-5">
+            <Label>08 Length</Label>
+            <select
+              aria-label="Clip length"
+              value={draft.length}
+              onChange={(event) => patch({ length: Number(event.target.value) })}
+              className="h-12 w-full rounded-md border border-[#b8b8b8] bg-card px-2.5 text-base"
+            >
+              <option value={0}>
+                {shots.length
+                  ? `Match shots, ${clipLength(shots, 0)} sec`
+                  : `${clipLength(shots, 0)} sec, until you add shots`}
+              </option>
+              {CLIP_LENGTHS.map((secs) => (
+                <option key={secs} value={secs}>
+                  {secs} sec
+                </option>
+              ))}
+            </select>
+            {lengthNote ? (
+              <p
+                className={`mt-1.5 px-1 text-[13px] leading-[18px] ${over > 0 ? "font-semibold text-danger" : "text-muted"}`}
+              >
+                {lengthNote}
+              </p>
+            ) : null}
           </div>
           <Button full disabled={busy} onClick={() => void make()}>
             {busy ? "Starting" : `Shoot ${duration}-second clip`}
@@ -960,155 +859,30 @@ function VideoPage() {
               {error}
             </p>
           ) : null}
-          {notice ? <p className="mt-3 text-sm leading-relaxed text-muted">{notice}</p> : null}
+          <Button variant="ghost" className="mt-2 px-1" onClick={() => setConfirmNew(true)}>
+            Clear and start a new clip
+          </Button>
         </div>
-        <section className="mt-8 lg:mt-0">
-          <Label>Your clips</Label>
-          {clips.length === 0 ? <p className="text-sm text-muted">None yet.</p> : null}
-          <ul className="grid gap-4">
-            {clipStacks(clips).map((stack) => {
-              const key = stack[0]?.stackId || stack[0]?.id;
-              const stored = stackAt[key];
-              const index =
-                stored === undefined || stored < 0 || stored >= stack.length
-                  ? stack.length - 1
-                  : stored;
-              const clip = stack[index];
-              if (!clip) return null;
-              const show = (next: number) => setStackAt((current) => ({ ...current, [key]: next }));
-              return (
-                <li
-                  key={key}
-                  className="rounded-lg border border-line bg-card p-3"
-                  onTouchStart={(event) => {
-                    event.currentTarget.dataset.x = String(event.changedTouches[0]?.clientX ?? 0);
-                  }}
-                  onTouchEnd={(event) => {
-                    const start = Number(event.currentTarget.dataset.x ?? 0);
-                    const dx = (event.changedTouches[0]?.clientX ?? 0) - start;
-                    if (dx > 48 && index > 0) show(index - 1);
-                    if (dx < -48 && index < stack.length - 1) show(index + 1);
-                  }}
-                >
-                  <div className="flex gap-3">
-                    <BlobImage
-                      blobId={clip.thumbId}
-                      alt=""
-                      className="size-20 shrink-0 rounded-md object-cover"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium">
-                        {clip.name}{" "}
-                        <span className="text-muted">{versionName(clip.version || index + 1)}</span>
-                      </p>
-                      <p className="text-sm text-muted">
-                        {clip.status === "making"
-                          ? "Rendering"
-                          : clip.status === "paused"
-                            ? "Paused"
-                            : clip.status === "stopped"
-                              ? "Stopped"
-                              : clip.status === "ready"
-                                ? "Ready"
-                                : "Failed"}
-                        {stack.length > 1 ? ` · ${index + 1} of ${stack.length}` : ""}
-                      </p>
-                    </div>
-                  </div>
-                  {stack.length > 1 ? (
-                    <div className="mt-3 flex items-center justify-between gap-2">
-                      <Button
-                        variant="secondary"
-                        className="px-2"
-                        disabled={index === 0}
-                        onClick={() => show(index - 1)}
-                      >
-                        Previous
-                      </Button>
-                      <p className="text-sm tabular-nums text-muted">
-                        {versionName(clip.version || index + 1)}
-                      </p>
-                      <Button
-                        variant="secondary"
-                        className="px-2"
-                        disabled={index === stack.length - 1}
-                        onClick={() => show(index + 1)}
-                      >
-                        Next
-                      </Button>
-                    </div>
-                  ) : null}
-                  {clip.status === "making" || clip.status === "paused" ? (
-                    <div className="mt-3">
-                      <ClipProgress
-                        startedAt={clip.startedAt}
-                        frozenMs={clip.frozenMs}
-                        paused={clip.status === "paused"}
-                      />
-                      <div className="mt-3 flex gap-2">
-                        {clip.status === "making" ? (
-                          <Button variant="secondary" onClick={() => pauseClip(clip)}>
-                            Pause
-                          </Button>
-                        ) : (
-                          <Button variant="secondary" onClick={() => resumeClip(clip)}>
-                            Resume
-                          </Button>
-                        )}
-                        <Button variant="secondary" onClick={() => stopClip(clip.id)}>
-                          Stop
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
-                  {clip.error ? <p className="mt-2 text-sm text-danger">{clip.error}</p> : null}
-                  {clip.status === "stopped" || clip.status === "error" ? (
-                    <Button variant="ghost" className="mt-2" onClick={() => void deleteClip(clip)}>
-                      Delete
-                    </Button>
-                  ) : null}
-                  {clip.status === "ready" && clip.blobId ? (
-                    <div className="mt-3">
-                      <ClipView blobId={clip.blobId} />
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <Button onClick={() => void postClip(clip)}>Share</Button>
-                        <Button variant="secondary" onClick={() => void downloadClip(clip)}>
-                          Download
-                        </Button>
-                        <Button variant="ghost" onClick={() => void deleteClip(clip)}>
-                          Delete
-                        </Button>
-                      </div>
-                      <div className="mt-3">
-                        <FieldLabel htmlFor={`edit-${clip.id}`}>Edit</FieldLabel>
-                        <TextArea
-                          id={`edit-${clip.id}`}
-                          value={editNotes[clip.id] ?? ""}
-                          maxLength={400}
-                          placeholder="Slow the turn. Keep the same person and the room."
-                          onChange={(event) =>
-                            setEditNotes((current) => ({
-                              ...current,
-                              [clip.id]: event.target.value,
-                            }))
-                          }
-                        />
-                        <Button
-                          className="mt-2"
-                          disabled={editing === clip.id}
-                          onClick={() => void reviseClip(clip)}
-                        >
-                          {editing === clip.id ? "Starting" : "Edit video"}
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
       </div>
+      {confirmNew ? (
+        <ConfirmBox
+          title="Start a new clip?"
+          body="This clears the pictures, scene and shot list on this page. Clips you’ve already made stay in Edit."
+          confirm="Clear"
+          onKeep={() => setConfirmNew(false)}
+          onConfirm={() => {
+            const old = [
+              productBlobId,
+              environment.blobId,
+              ...costumes.map((costume) => costume.blobId),
+            ];
+            for (const id of old) if (id) void deleteBlob(id);
+            patch({ ...emptyDraft(), mode });
+            setConfirmNew(false);
+            window.scrollTo(0, 0);
+          }}
+        />
+      ) : null}
     </>
   );
 }
@@ -1149,45 +923,6 @@ function VoicePick({
             </button>
           );
         })}
-      </div>
-    </div>
-  );
-}
-
-function ClipProgress({
-  startedAt,
-  frozenMs,
-  paused,
-}: {
-  startedAt: number;
-  frozenMs: number;
-  paused: boolean;
-}) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (paused) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 400);
-    return () => window.clearInterval(timer);
-  }, [paused]);
-  const elapsed = frozenMs + (paused ? 0 : Math.max(0, now - startedAt));
-  const steady = Math.min(1, elapsed / 70_000);
-  const creep = elapsed > 70_000 ? 1 - Math.exp(-(elapsed - 70_000) / 90_000) : 0;
-  const value = Math.min(96, Math.round(4 + steady * 82 + creep * 10));
-  return (
-    <div>
-      <div className="mb-2 flex items-center justify-between gap-3 text-sm text-muted">
-        <span>{paused ? "Paused" : "Rendering"}</span>
-        <span className="tabular-nums">{value}%</span>
-      </div>
-      <div
-        className="h-1.5 overflow-hidden rounded-full bg-line"
-        role="progressbar"
-        aria-valuenow={value}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label={paused ? "Paused" : "Rendering"}
-      >
-        <div className="h-full rounded-full bg-ink" style={{ width: `${value}%` }} />
       </div>
     </div>
   );
@@ -1312,23 +1047,4 @@ function FrameSlot({
       {blobId ? <span className="mt-1 block text-center text-xs text-muted">{label}</span> : null}
     </div>
   );
-}
-
-function ClipView({ blobId }: { blobId: string }) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let cancel = false;
-    let current = "";
-    void getBlob(blobId).then((blob) => {
-      if (cancel || !blob) return;
-      current = URL.createObjectURL(blob);
-      setUrl(current);
-    });
-    return () => {
-      cancel = true;
-      if (current) URL.revokeObjectURL(current);
-    };
-  }, [blobId]);
-  if (!url) return null;
-  return <video className="mt-3 w-full rounded-md" src={url} controls playsInline />;
 }

@@ -5,6 +5,10 @@ import type { Post } from "@/lib/take/types";
 export type Step = "shoot" | "edit" | "post";
 
 const KEY = "studio-current-shoot";
+const KIND = "studio-current-kind";
+
+/** Whether Shoot and Edit show photos or clips, whichever was used last. */
+export type Kind = "photo" | "clip";
 
 export function readStep(value: unknown): Step | undefined {
   return value === "shoot" || value === "edit" || value === "post" ? value : undefined;
@@ -34,3 +38,24 @@ export function currentShootId(posts: Post[], remembered: string): string {
   }
   return posts.some((post) => post.id === id) ? id : (posts[0]?.id ?? "");
 }
+
+export const useKind = create<{ kind: Kind; use: (kind: Kind) => void; recall: () => void }>(
+  (set) => ({
+    kind: "photo",
+    use: (kind) => {
+      set({ kind });
+      try {
+        sessionStorage.setItem(KIND, kind);
+      } catch {
+        // As above.
+      }
+    },
+    recall: () => {
+      try {
+        if (sessionStorage.getItem(KIND) === "clip") set({ kind: "clip" });
+      } catch {
+        // As above.
+      }
+    },
+  }),
+);

@@ -12,7 +12,9 @@ import {
   PostIcon,
   ShootIcon,
 } from "@/components/take/icons";
-import { currentShootId, readStep, useCurrentShoot, type Step } from "@/lib/take/current";
+import { currentShootId, readStep, useCurrentShoot, useKind, type Step } from "@/lib/take/current";
+import { loadClips } from "@/lib/take/clips";
+import { useClipWatch } from "@/lib/take/clip-watch";
 import { onResume } from "@/lib/take/resume";
 import { openSampleSpace, openSpace } from "@/lib/take/space";
 import { useDesk, useStudio } from "@/lib/take/store";
@@ -39,7 +41,7 @@ function useActiveTab(): TabId {
       if (path.startsWith("/posts/"))
         return readStep((state.location.search as { step?: unknown }).step) ?? "shoot";
       if (path.startsWith("/video") || path.startsWith("/shoot")) return "shoot";
-      if (path.startsWith("/edit")) return "edit";
+      if (path.startsWith("/edit") || path.startsWith("/clips")) return "edit";
       if (path === "/post") return "post";
       return "desk";
     },
@@ -59,10 +61,14 @@ function TabLink({
 }) {
   const posts = useStudio((state) => state.posts);
   const remembered = useCurrentShoot((state) => state.id);
+  const kind = useKind((state) => state.kind);
   const shared = { className, "aria-current": current ? ("page" as const) : undefined, children };
   if (id === "desk") return <Link to="/" {...shared} />;
   if (id === "models") return <Link to="/people" {...shared} />;
   if (id === "gallery") return <Link to="/gallery" {...shared} />;
+  if (kind === "clip" && id === "shoot") return <Link to="/video" {...shared} />;
+  if (kind === "clip" && id === "edit" && loadClips().length)
+    return <Link to="/clips" {...shared} />;
   const step: Step = id;
   const postId = currentShootId(posts, remembered);
   if (postId) return <Link to="/posts/$postId" params={{ postId }} search={{ step }} {...shared} />;
@@ -85,9 +91,11 @@ export function Shell({ children }: { children: ReactNode }) {
     entered.current = "visitor";
   }
   useDesk(Boolean(entered.current));
+  useClipWatch(Boolean(user));
   const inside = Boolean(entered.current) && path !== "/login";
   const [awake, setAwake] = useState(0);
   useEffect(() => onResume(() => setAwake((value) => value + 1)), []);
+  useEffect(() => useKind.getState().recall(), []);
   return (
     <div className="min-h-screen" data-shell="" data-awake={awake}>
       {visiting ? <VisitorGuard /> : null}
@@ -211,9 +219,15 @@ export function Panel({
 const backClass =
   "mb-1 -ml-1 inline-flex min-h-11 items-center gap-1 pr-2 text-sm font-semibold text-ink";
 
-export function BackLink({ to, label }: { to: "/" | "/people" | "/posts"; label: string }) {
+export function BackLink({
+  to,
+  label,
+}: {
+  to: "/" | "/people" | "/posts" | "/video";
+  label: string;
+}) {
   return (
-    <Link to={to} className={backClass}>
+    <Link to={to} search={{}} className={backClass}>
       <BackIcon />
       {label}
     </Link>
