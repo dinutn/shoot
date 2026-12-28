@@ -197,6 +197,38 @@ export function extractImageUrls(html: string): string[] {
   return found;
 }
 
+/** Video files on a public Instagram page or embed. Pictures are left out. */
+export function extractVideoUrls(html: string): string[] {
+  const text = unescapeInstagram(html);
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const push = (value: string) => {
+    const candidate = decodeEntities(value).trim();
+    if (!candidate.startsWith("https://") || seen.has(candidate)) return;
+    if (!isAllowedImageHost(candidate)) return;
+    const path = (() => {
+      try {
+        return new URL(candidate).pathname;
+      } catch {
+        return "";
+      }
+    })();
+    if (!/\.mp4$/i.test(path) && !/\/o1\/v\/|\/v\/t50|\/v\/t16/i.test(path)) return;
+    seen.add(candidate);
+    found.push(candidate);
+  };
+  for (const tag of text.matchAll(/<meta\b[^>]*>/gi)) {
+    const source = tag[0];
+    if (!/og:video|twitter:player:stream/i.test(source)) continue;
+    const content = /content="([^"]+)"/i.exec(source);
+    if (content?.[1]) push(content[1]);
+  }
+  for (const match of text.matchAll(/"(?:video_url|contentUrl|playback_url)"\s*:\s*"([^"]+)"/g)) {
+    if (match[1]) push(match[1]);
+  }
+  return found;
+}
+
 export function metaContent(html: string, property: string): string {
   for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
     const source = tag[0];

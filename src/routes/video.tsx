@@ -686,12 +686,12 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
             <input
               id="video-link"
               name="video-link"
-              aria-label="Paste video link"
+              aria-label="Paste video or Instagram link"
               inputMode="url"
               autoComplete="off"
               autoCapitalize="off"
               autoCorrect="off"
-              placeholder="Paste video link"
+              placeholder="Paste video or Instagram link"
               value={videoLink}
               onChange={(event) => setVideoLink(event.target.value)}
               className={`h-12 w-full rounded-md border border-[#b8b8b8] bg-card pl-4 text-base placeholder:text-faint ${videoLink.trim() || readingVideo ? "pr-32" : "pr-20"}`}
@@ -743,8 +743,8 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
             </div>
           ) : (
             <p className="mb-5 text-sm leading-relaxed text-muted">
-              A Grok video or a public mp4. The new clip follows it, the same way a photo follows an
-              image link.
+              A Grok video, an Instagram reel, or a public mp4. The new clip follows it, the same way a
+              photo follows an image link.
             </p>
           )}
           <Label>{mode === "frames" ? "03 Frames" : "03 Models"}</Label>

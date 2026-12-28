@@ -6,6 +6,7 @@ import {
   captionFromDescription,
   extractCarouselImages,
   extractImageUrls,
+  extractVideoUrls,
   handleFromMeta,
   instagramTarget,
   isAllowedImageHost,
@@ -343,9 +344,34 @@ function videoUrlsIn(html: string): string[] {
   return found;
 }
 
+async function resolveInstagramVideo(raw: string): Promise<string> {
+  let target = instagramTarget(raw);
+  if (!target.ok && isInstagramHost(raw)) {
+    const hopped = await fetchHtml(raw);
+    target = instagramTarget(hopped.finalUrl);
+    if (!target.ok) {
+      const found = hopped.html.match(/instagram\.com\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i);
+      if (found?.[1]) target = instagramTarget(`https://www.instagram.com/reel/${found[1]}/`);
+    }
+  }
+  if (!target.ok) throw new Error(target.error);
+  if (target.type === "cdn") {
+    if (/\.mp4$/i.test(new URL(target.imageUrl).pathname)) return target.imageUrl;
+    throw new Error("That link is a picture. Paste it on a photo shoot.");
+  }
+  const embed = await fetchHtml(target.embedUrl).catch(() => null);
+  const page = await fetchHtml(target.pageUrl).catch(() => null);
+  const videos = extractVideoUrls(`${embed?.html ?? ""}\n${page?.html ?? ""}`);
+  if (!videos.length) {
+    throw new Error("That Instagram post has no video. Paste a reel, or use the photo link on a shoot.");
+  }
+  return videos[0];
+}
+
 async function resolveReferenceVideo(raw: string): Promise<string> {
   const pageUrl = raw.trim();
   if (!publicImageUrl(pageUrl)) throw new Error("Use a public https video link.");
+  if (isInstagramHost(pageUrl) || instagramTarget(pageUrl).ok) return resolveInstagramVideo(pageUrl);
   const path = new URL(pageUrl).pathname;
   if (/\.(mp4|webm|mov)$/i.test(path)) return pageUrl;
   const target = grokPostTarget(pageUrl);
@@ -364,14 +390,16 @@ async function resolveReferenceVideo(raw: string): Promise<string> {
   if (parsed?.kind === "image") throw new Error("That link is an image. Paste it on a photo shoot.");
   const video = videoUrlsIn(page.html)[0];
   if (video) return video;
-  throw new Error("That link has no video. Paste a Grok video or a public mp4 link.");
+  throw new Error("That link has no video. Paste a Grok video, an Instagram reel, or a public mp4 link.");
 }
 
 async function downloadReferenceVideo(url: string): Promise<string> {
   if (!publicImageUrl(url)) throw new Error("Use a public https video link.");
+  const headers: Record<string, string> = { "User-Agent": UA, Accept: "video/mp4,video/*,*/*" };
+  if (isAllowedImageHost(url)) headers.Referer = "https://www.instagram.com/";
   const response = await fetch(url, {
     redirect: "follow",
-    headers: { "User-Agent": UA, Accept: "video/mp4,video/*,*/*" },
+    headers,
     signal: AbortSignal.timeout(60_000),
   });
   if (!response.ok || !publicImageUrl(response.url)) throw new Error("Couldn’t download that video.");
@@ -385,7 +413,7 @@ async function downloadReferenceVideo(url: string): Promise<string> {
   return bytesToDataUrl(bytes, mime.startsWith("video/") ? mime : "video/mp4");
 }
 
-/** A public video, or a Grok Imagine video post, saved so a new clip can follow it. */
+/** A Grok video, an Instagram reel, or a public mp4, saved so a new clip can follow it. */
 export const pullReferenceVideo = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {
