@@ -95,13 +95,19 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
           ) : null}
         </div>
         <div className="grid gap-1">
-          <p className="text-sm font-semibold">Available credits</p>
-          <p className="text-sm text-ink-soft">
-            {usage && usage.credits !== null
-              ? (usage.credits / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })
-              : "The balance isn’t available from this key yet."}
+          <p className="text-sm font-semibold">
+            {usage?.canCreate === false ? "Your Grok credits" : "Available credits"}
           </p>
-          <p className="text-[13px] leading-[18px] text-muted">There is no daily limit.</p>
+          <p className="text-sm text-ink-soft">
+            {usage?.canCreate === false
+              ? "Not connected yet. You can look around and set up models and shoots, but making photos and clips needs your own credits."
+              : usage && usage.credits !== null
+                ? (usage.credits / 100).toLocaleString("en-US", {
+                    style: "currency",
+                    currency: "USD",
+                  })
+                : "The balance isn’t available from this key yet."}
+          </p>
         </div>
         {/* Opened from Grok, the next request signs the person straight back in. */}
         {authEnabled && !hasGateSessionMarker() ? (
@@ -158,11 +164,18 @@ export function LeftToday() {
     void refreshUsage();
   }, []);
   const credits = usage?.credits;
+  if (!usage) return null;
+  if (!usage.canCreate)
+    return (
+      <p role="status" className="text-center text-xs font-semibold leading-4 text-danger">
+        Your own Grok credits aren’t connected yet.
+      </p>
+    );
+  if (credits === null || credits === undefined) return null;
   return (
     <p role="status" className="text-center text-xs font-medium leading-4 text-muted">
-      {credits === null || credits === undefined
-        ? "No daily limit"
-        : `Available credits ${(credits / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })}`}
+      Available credits{" "}
+      {(credits / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })}
     </p>
   );
 }

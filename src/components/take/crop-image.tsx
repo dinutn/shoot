@@ -13,7 +13,13 @@ function clamp(value: number, low: number, high: number) {
   return Math.min(high, Math.max(low, value));
 }
 
-function nextCrop(mode: Mode, origin: Crop, dx: number, dy: number, point: { x: number; y: number }): Crop {
+function nextCrop(
+  mode: Mode,
+  origin: Crop,
+  dx: number,
+  dy: number,
+  point: { x: number; y: number },
+): Crop {
   if (mode === "move") {
     return {
       w: origin.w,
@@ -46,7 +52,11 @@ const CORNERS: { id: Corner; label: string; className: string }[] = [
   { id: "nw", label: "Top left", className: "left-0 top-0 -translate-x-1/2 -translate-y-1/2" },
   { id: "ne", label: "Top right", className: "right-0 top-0 translate-x-1/2 -translate-y-1/2" },
   { id: "sw", label: "Bottom left", className: "bottom-0 left-0 -translate-x-1/2 translate-y-1/2" },
-  { id: "se", label: "Bottom right", className: "bottom-0 right-0 translate-x-1/2 translate-y-1/2" },
+  {
+    id: "se",
+    label: "Bottom right",
+    className: "bottom-0 right-0 translate-x-1/2 translate-y-1/2",
+  },
 ];
 
 /** Full-screen crop for one reference. Drag the box or a corner, then keep it. */
@@ -62,7 +72,7 @@ export function CropScreen({
   const frame = useRef<HTMLDivElement>(null);
   const drag = useRef<{ mode: Mode; x: number; y: number; crop: Crop } | null>(null);
   const [url, setUrl] = useState<string | null>(null);
-  const [crop, setCrop] = useState<Crop>({ x: 0.08, y: 0.08, w: 0.84, h: 0.84 });
+  const [crop, setCrop] = useState<Crop>({ x: 0, y: 0, w: 1, h: 1 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -149,7 +159,28 @@ export function CropScreen({
       <div className="mx-auto flex h-[62vh] w-full max-w-xl items-center justify-center">
         {url ? (
           <div ref={frame} className="relative inline-block max-h-full max-w-full touch-none">
-            <img src={url} alt="Reference to crop" className="max-h-[62vh] max-w-full select-none" draggable={false} />
+            <img
+              src={url}
+              alt="Reference to crop"
+              className="max-h-[62vh] max-w-full select-none"
+              draggable={false}
+            />
+            {/* The shade stays on the picture, so the buttons below it keep their colour. */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+            >
+              <div
+                className="absolute"
+                style={{
+                  left: `${crop.x * 100}%`,
+                  top: `${crop.y * 100}%`,
+                  width: `${crop.w * 100}%`,
+                  height: `${crop.h * 100}%`,
+                  boxShadow: "0 0 0 9999px rgba(0,0,0,0.55)",
+                }}
+              />
+            </div>
             <div
               className="absolute border-2 border-white"
               style={{
@@ -157,7 +188,6 @@ export function CropScreen({
                 top: `${crop.y * 100}%`,
                 width: `${crop.w * 100}%`,
                 height: `${crop.h * 100}%`,
-                boxShadow: "0 0 0 9999px rgba(0,0,0,0.55)",
               }}
               onPointerDown={(event) => start("move", event)}
               onPointerMove={move}
@@ -190,7 +220,9 @@ export function CropScreen({
           <p className="text-sm">Opening the photo…</p>
         )}
       </div>
-      {error ? <p className="mx-auto w-full max-w-xl text-sm font-semibold text-danger">{error}</p> : null}
+      {error ? (
+        <p className="mx-auto w-full max-w-xl text-sm font-semibold text-danger">{error}</p>
+      ) : null}
       <div className="mx-auto grid w-full max-w-xl grid-cols-2 gap-2">
         <button
           type="button"

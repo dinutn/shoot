@@ -1801,5 +1801,6 @@ export const readUsage = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     const { usageToday } = await import("@/lib/take/usage.server");
     const usage = await usageToday(context.userId);
-    return { ...usage, credits: await creditCents() };
+    // The balance belongs to the owner. Nobody else should see it.
+    return { ...usage, credits: usage.canCreate ? await creditCents() : null };
   });

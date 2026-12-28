@@ -2,6 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { formatDistanceToNow } from "date-fns";
 import { useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
+import { TrashIcon } from "@/components/take/icons";
 import { ConfirmBox } from "@/components/take/parts";
 import { BackLink, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
@@ -55,12 +56,15 @@ function PostsPage() {
             post.references[0]?.blobId ??
             null;
           return (
-            <li key={post.id} className="flex items-stretch gap-2">
+            <li
+              key={post.id}
+              className="flex min-w-0 items-stretch rounded-lg border border-line bg-card"
+            >
               <Link
                 to="/posts/$postId"
                 params={{ postId: post.id }}
                 search={{ step: post.frames.length ? "edit" : "shoot" }}
-                className="flex min-h-20 min-w-0 flex-1 items-center gap-3 rounded-lg border border-line bg-card p-3"
+                className="flex min-h-20 min-w-0 flex-1 items-center gap-3 rounded-lg p-3 hover:bg-paper-2"
               >
                 <BlobImage blobId={thumb} alt="" className="h-[72px] w-14 shrink-0 rounded-md" />
                 <span className="min-w-0">
@@ -75,17 +79,24 @@ function PostsPage() {
                   </span>
                 </span>
               </Link>
-              <div className="flex flex-col justify-center gap-1">
-                <Button
-                  variant="secondary"
-                  className="px-3"
-                  onClick={() => void patchPost(post.id, { savedAt: Date.now() })}
+              <div className="flex shrink-0 flex-col justify-center pr-1.5">
+                {post.savedAt ? null : (
+                  <Button
+                    variant="ghost"
+                    className="min-h-11 px-2 text-sm"
+                    onClick={() => void patchPost(post.id, { savedAt: Date.now() })}
+                  >
+                    Save
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  aria-label={`Delete ${post.title}`}
+                  className="flex size-11 items-center justify-center self-center rounded-md text-danger hover:bg-paper-2"
+                  onClick={() => setDeleting(post.id)}
                 >
-                  Save
-                </Button>
-                <Button variant="danger" className="px-3" onClick={() => setDeleting(post.id)}>
-                  Delete
-                </Button>
+                  <TrashIcon size={20} />
+                </button>
               </div>
             </li>
           );

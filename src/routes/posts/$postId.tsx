@@ -209,6 +209,9 @@ function PostStudio({ postId }: { postId: string }) {
   const [adding, setAdding] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const [cropping, setCropping] = useState(false);
+  const [cropped, setCropped] = useState<{ id: string; original: Blob } | null>(null);
+  const cropTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(cropTimer.current), []);
   const referenceUndo = useUndo((id) => removeReference(postId, id));
   const frameUndo = useUndo((id) => removeFrame(postId, id));
   const [link, setLink] = useState(post?.instagramUrl ?? "");
@@ -863,7 +866,7 @@ function PostStudio({ postId }: { postId: string }) {
       return;
     }
     setError("");
-    setNotice("Saved on this device.");
+    setNotice("Saved. You’ll find it under Saved shoots.");
   }
 
   async function onOverrideFile(id: string, list: FileList | null) {
@@ -1132,6 +1135,15 @@ function PostStudio({ postId }: { postId: string }) {
 
   const undoBar = referenceUndo.hidden ? (
     <UndoBar text="Image removed" onUndo={referenceUndo.undo} />
+  ) : cropped ? (
+    <UndoBar
+      text="Image cropped"
+      onUndo={() => {
+        window.clearTimeout(cropTimer.current);
+        void replaceReferenceImage(postId, cropped.id, cropped.original);
+        setCropped(null);
+      }}
+    />
   ) : frameUndo.hidden ? (
     <UndoBar text="Photo removed" onUndo={frameUndo.undo} />
   ) : null;
@@ -1159,14 +1171,6 @@ function PostStudio({ postId }: { postId: string }) {
           title="Review & refine."
           lede="Compare your photos and pick the ones for your post."
         />
-        <div className="mb-4 flex gap-2">
-          <Button variant="secondary" onClick={() => void saveForLater()}>
-            Save shoot
-          </Button>
-          <Button variant="danger" onClick={() => setConfirmDelete(true)}>
-            Delete shoot
-          </Button>
-        </div>
         <KindSwitch kind="photo" />
         <div className="grid gap-5">
           {messages}
@@ -1179,7 +1183,14 @@ function PostStudio({ postId }: { postId: string }) {
           ) : (
             <>
               <Panel>
-                <p className="truncate text-base font-semibold leading-5">{post.title}</p>
+                <div className="mb-1 flex items-center justify-between gap-3">
+                  <p className="min-w-0 truncate text-base font-semibold leading-5">{post.title}</p>
+                  <SaveButton
+                    saved={Boolean(post.savedAt)}
+                    label="Save shoot"
+                    onSave={() => void saveForLater()}
+                  />
+                </div>
                 <p className="mb-2.5 text-[13px] leading-[18px] text-muted">
                   {readyFrames.length} of {frames.length} {frames.length === 1 ? "photo" : "photos"}{" "}
                   ready
@@ -1296,6 +1307,13 @@ function PostStudio({ postId }: { postId: string }) {
                   <Button full disabled={!kept.length} data-explore="" onClick={() => go("post")}>
                     {kept.length ? "Continue to Post" : "Tick a photo to continue"}
                     {kept.length ? <ArrowIcon /> : null}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    className="justify-self-center"
+                    onClick={() => setConfirmDelete(true)}
+                  >
+                    Delete shoot
                   </Button>
                 </div>
               </div>
@@ -1490,14 +1508,6 @@ function PostStudio({ postId }: { postId: string }) {
         title="Prepare your shoot."
         lede="Define who is in the frame and what guides the result."
       />
-      <div className="mb-4 flex gap-2">
-        <Button variant="secondary" onClick={() => void saveForLater()}>
-          Save shoot
-        </Button>
-        <Button variant="danger" onClick={() => setConfirmDelete(true)}>
-          Delete shoot
-        </Button>
-      </div>
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-8">
         <div className="grid min-w-0 gap-5">
           <div className="flex items-center gap-2.5">
@@ -1508,9 +1518,16 @@ function PostStudio({ postId }: { postId: string }) {
               onFocus={(event) => event.target.select()}
               onChange={(event) => void patchPost(postId, { title: event.target.value })}
             />
+            <SaveButton
+              saved={Boolean(post.savedAt)}
+              label="Save"
+              onSave={() => void saveForLater()}
+            />
+          </div>
+          <div>
             <Button
+              full
               variant="secondary"
-              className="shrink-0"
               onClick={() =>
                 void createPost().then((id) =>
                   navigate({
@@ -1521,6 +1538,7 @@ function PostStudio({ postId }: { postId: string }) {
                 )
               }
             >
+              <PlusIcon />
               New shoot
             </Button>
           </div>
@@ -1882,6 +1900,11 @@ function PostStudio({ postId }: { postId: string }) {
         </section>
       </div>
 
+      <div className="mt-6 text-center">
+        <Button variant="danger" onClick={() => setConfirmDelete(true)}>
+          Delete shoot
+        </Button>
+      </div>
       <div className="sticky bottom-[calc(72px+env(safe-area-inset-bottom))] z-10 -mx-[18px] -mb-8 mt-6 grid gap-2 border-t border-line bg-card px-[18px] py-3 md:bottom-0 md:mx-0 md:mb-0 md:rounded-t-lg md:border-x md:px-4 lg:[&>button]:w-96 lg:[&>button]:justify-self-end">
         {messages}
         {takingNow ? (
@@ -1917,8 +1940,14 @@ function PostStudio({ postId }: { postId: string }) {
           blobId={references[preview].blobId}
           onCancel={() => setCropping(false)}
           onSave={async (blob) => {
-            await replaceReferenceImage(postId, references[preview].id, blob);
+            const reference = references[preview];
+            const original = await getBlob(reference.blobId);
+            await replaceReferenceImage(postId, reference.id, blob);
             setCropping(false);
+            window.clearTimeout(cropTimer.current);
+            if (!original) return;
+            setCropped({ id: reference.id, original });
+            cropTimer.current = window.setTimeout(() => setCropped(null), 8000);
           }}
         />
       ) : null}
@@ -1968,6 +1997,30 @@ function PostStudio({ postId }: { postId: string }) {
         />
       ) : null}
     </>
+  );
+}
+
+/** Beside the shoot's name. Once kept, later changes save by themselves. */
+function SaveButton({
+  saved,
+  label,
+  onSave,
+}: {
+  saved: boolean;
+  label: string;
+  onSave: () => void;
+}) {
+  if (saved)
+    return (
+      <span className="flex min-h-12 shrink-0 items-center gap-1.5 px-2 text-sm font-semibold text-ink-soft">
+        <TickIcon />
+        Saved
+      </span>
+    );
+  return (
+    <Button variant="secondary" className="shrink-0" onClick={onSave}>
+      {label}
+    </Button>
   );
 }
 

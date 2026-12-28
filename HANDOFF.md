@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v84**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v85**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -42,7 +42,7 @@ The owner asked for these screens here and will have Grok build the sign-in behi
 
 1. **Connect the buttons** in `startSignIn` in [src/lib/take/sign-in.ts](src/lib/take/sign-in.ts). `grok` only shows "isn't connected yet". `x` must bring the credits too.
 2. **Charge the signed-in person.** Every xAI call still uses the owner's `XAI_API_KEY`, in three places in [src/lib/take/functions.ts](src/lib/take/functions.ts): `xai`, `xaiGet` and `speakVoice`. Use the credential of `context.userId` instead, held on the server only. Never fall back to the owner's key when someone has no credits; return a plain message.
-3. **Only when 2 is true for all three places:** set `OWN_CREDITS` to `true` in `sign-in.ts`, which changes the wording and hides the daily counts, and remove the `charge` limits.
+3. **Only when 2 is true for all three places:** set `OWN_CREDITS` to `true` in `sign-in.ts`, which changes the wording and hides the daily counts, and let everyone with a credential through `charge`.
 
 If a published app can't charge visitors' own credits, tell the owner so and leave `OWN_CREDITS` at `false`.
 
@@ -51,8 +51,9 @@ If a published app can't charge visitors' own credits, tell the owner so and lea
 - In the workspace, set `VITE_AUTH_ENABLED` to `"true"` in `.grok/app-env.json`. That file is not in git.
 - The app now needs a database: `migrations/0001_auth.sql` (accounts) and `migrations/0002_daily_usage.sql` (counts). They apply on build when `DATABASE_URL` is set. Without it, sign-ins and counts reset whenever the server restarts.
 - Every server function uses `authMiddleware`. Anything new that calls xAI must call `charge(context.userId, kind)` first ([src/lib/take/usage.server.ts](src/lib/take/usage.server.ts)) and `refund` when nothing came back.
-- Limits per person per day: 20 photos, 3 clips, and 100 small helpers (photo checks, captions, voices). Change them with the server settings `DAILY_PHOTO_LIMIT`, `DAILY_CLIP_LIMIT` and `DAILY_HELP_LIMIT`. The day starts again at midnight, India time.
-- There is no per-day cap. A photo, clip, caption, or voice check is no longer stopped at midnight. Failed requests are still given back.
+- **Only the owner's accounts may spend the app's own key.** `charge` in [src/lib/take/usage.server.ts](src/lib/take/usage.server.ts) refuses everyone else with a plain message, and only the owner sees the credit balance. The owner's accounts are in the `app_owner` table: every account that had signed in before v85, or the first one on a new database, plus any verified email in `OWNER_EMAILS`. Never let anyone else fall back to the owner's key.
+- When a person's own Grok credential can be used, let them through in `charge` and use that credential in `xai`, `xaiGet` and `speakVoice`.
+- There is no per-day cap. Failed requests are still given back.
 - Available credits show in the account and under Shoot when `XAI_MANAGEMENT_KEY` is set. The ordinary `XAI_API_KEY` cannot read the balance. The team id is read from that key, or from `XAI_TEAM_ID`.
 - A reference opened full screen can be cropped. Drag the box or a corner, then use the crop. The shoot keeps that cut, not the original frame.
 - Each account has its own files in the browser ([src/lib/take/space.ts](src/lib/take/space.ts)). The first account to sign in on a browser keeps the work saved before sign-in existed; other accounts start empty. Name any new browser storage with `spaceName(...)`.

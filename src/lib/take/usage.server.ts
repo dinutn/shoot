@@ -7,35 +7,34 @@ import { getSql } from "@/lib/db";
  */
 export type UsageKind = "photo" | "clip" | "help";
 
-const DEFAULT_LIMITS: Record<UsageKind, number> = { photo: 20, clip: 3, help: 100 };
-const LIMIT_ENV: Record<UsageKind, string> = {
-  photo: "DAILY_PHOTO_LIMIT",
-  clip: "DAILY_CLIP_LIMIT",
-  help: "DAILY_HELP_LIMIT",
-};
 /** The day turns over at midnight here. */
 const RESET_ZONE = "Asia/Kolkata";
 /** The same shoot may restart after a dropped connection, but not without end. */
 const MAX_ATTEMPTS = 3;
 
-export function limitFor(kind: UsageKind): number {
-  const raw = process.env[LIMIT_ENV[kind]]?.trim();
-  const value = raw ? Number(raw) : NaN;
-  return Number.isInteger(value) && value >= 0 ? value : DEFAULT_LIMITS[kind];
-}
-
 function today(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: RESET_ZONE }).format(new Date());
 }
 
-/** `OWNER_EMAILS` (comma separated) names the people who have no daily limit. */
+/** The id every visitor shares while sign-in is switched off, in a workspace only. */
+const SIGN_IN_OFF = "dev-user";
+
+/**
+ * Who may spend the app's own `XAI_API_KEY`: the owner's accounts, and nobody
+ * else. They are listed in `app_owner`, or by email in `OWNER_EMAILS`.
+ */
 async function isOwner(userId: string): Promise<boolean> {
+  if (userId === SIGN_IN_OFF) return true;
+  const sql = await getSql();
+  await sql`insert into app_owner (user_id)
+    select ${userId} where not exists (select 1 from app_owner) on conflict do nothing`;
+  const listed = await sql`select 1 from app_owner where user_id = ${userId}`;
+  if (listed.length) return true;
   const owners = (process.env.OWNER_EMAILS ?? "")
     .split(",")
     .map((item) => item.trim().toLowerCase())
     .filter(Boolean);
   if (!owners.length) return false;
-  const sql = await getSql();
   const rows = await sql<{ email: string }>`
     select "email" from "user" where "id" = ${userId} and "emailVerified" = true`;
   return owners.includes(rows[0]?.email.toLowerCase() ?? "");
@@ -43,12 +42,20 @@ async function isOwner(userId: string): Promise<boolean> {
 
 export type Charge = { ok: true } | { ok: false; error: string };
 
-/** Count one request before it runs. The same `id` is only counted once. */
+const NO_CREDITS =
+  "Your own Grok credits aren’t connected yet, so STUDIO can’t make this. Nothing was charged.";
+
+/**
+ * Allow and count one request before it runs. Every call to xAI goes through
+ * here, so this is where someone without credits of their own is stopped. The
+ * same `id` is only counted once.
+ */
 export async function charge(
   userId: string,
   kind: UsageKind,
   id: string = crypto.randomUUID(),
 ): Promise<Charge> {
+  if (!(await isOwner(userId))) return { ok: false, error: NO_CREDITS };
   const sql = await getSql();
   const day = today();
   const entry = await sql<{ attempts: number }>`
@@ -98,9 +105,10 @@ export async function ownsClip(userId: string, requestId: string): Promise<boole
 }
 
 export type Usage = {
-  unlimited: boolean;
-  photo: { used: number; limit: number };
-  clip: { used: number; limit: number };
+  /** False until this person has credits the app can use. */
+  canCreate: boolean;
+  photosToday: number;
+  clipsToday: number;
 };
 
 export async function usageToday(userId: string): Promise<Usage> {
@@ -109,8 +117,8 @@ export async function usageToday(userId: string): Promise<Usage> {
     select kind, used from daily_usage where user_id = ${userId} and day = ${today()}`;
   const used = (kind: UsageKind) => rows.find((row) => row.kind === kind)?.used ?? 0;
   return {
-    unlimited: await isOwner(userId),
-    photo: { used: used("photo"), limit: limitFor("photo") },
-    clip: { used: used("clip"), limit: limitFor("clip") },
+    canCreate: await isOwner(userId),
+    photosToday: used("photo"),
+    clipsToday: used("clip"),
   };
 }
