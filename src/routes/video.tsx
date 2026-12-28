@@ -1,8 +1,10 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { OverrideCard } from "@/components/take/override-card";
-import { PageTitle } from "@/components/take/shell";
+import { CrossIcon } from "@/components/take/icons";
+import { Choice } from "@/components/take/parts";
+import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
 import { getBlob, putBlob, deleteBlob } from "@/lib/take/db";
@@ -47,6 +49,7 @@ function readTable(raw: string): string {
 }
 
 function VideoPage() {
+  const navigate = useNavigate();
   const posts = useStudio((state) => state.posts);
   const personas = useStudio((state) => state.personas);
   const [mode, setMode] = useState<"frames" | "act">("frames");
@@ -60,8 +63,6 @@ function VideoPage() {
   const [costumes, setCostumes] = useState<PersonaCostume[]>([]);
   const [overrideLinks, setOverrideLinks] = useState<Record<string, string>>({});
   const [linkingPart, setLinkingPart] = useState<string | null>(null);
-  const overrideFile = useRef<HTMLInputElement>(null);
-  const overrideTarget = useRef("");
   const [duration, setDuration] = useState<6 | 10>(6);
   const [clipName, setClipName] = useState("");
   const [table, setTable] = useState("");
@@ -149,7 +150,7 @@ function VideoPage() {
     const blob = await getBlob(clip.blobId);
     if (!blob) return null;
     const safe = clip.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "clip";
-    return new File([blob], `shoot-${safe}.mp4`, { type: blob.type || "video/mp4" });
+    return new File([blob], `studio-${safe}.mp4`, { type: blob.type || "video/mp4" });
   }
 
   async function downloadClip(clip: Clip) {
@@ -172,8 +173,8 @@ function VideoPage() {
     }
     try {
       if (navigator.canShare?.({ files: [file] })) {
-        await navigator.share({ files: [file], title: clip.name || "Shoot" });
-        setNotice("Instagram can take this clip as a reel or a post. Shoot can’t publish into the account by itself.");
+        await navigator.share({ files: [file], title: clip.name || "STUDIO" });
+        setNotice("Finish the post in Instagram.");
         return;
       }
     } catch (err) {
@@ -181,7 +182,7 @@ function VideoPage() {
       setError(err instanceof Error ? err.message : "Couldn’t hand the clip to Instagram.");
       return;
     }
-    setError("This phone can’t hand a video to Instagram. Download it and add it there.");
+    setError("This device can’t share a video. Download it and add it in Instagram.");
   }
 
   async function reviseClip(clip: Clip) {
@@ -396,7 +397,7 @@ function VideoPage() {
       }
       prompt = [description.trim(), readTable(table)].filter(Boolean).join(" ");
     } else if (!imageId) {
-      setError("Choose a start photograph from a shoot.");
+      setError("Choose a start picture.");
       return;
     } else {
       prompt = [motion.trim(), description.trim(), readTable(table)].filter(Boolean).join(" ")
@@ -570,24 +571,42 @@ function VideoPage() {
 
   return (
     <>
-      <PageTitle
-        kicker="Video"
-        title="A short clip"
-        lede="Use two photographs as the start and the end, or pick people and write what they do."
-      />
-      <div className="mb-4 flex gap-2">
-        <Button variant={mode === "frames" ? "primary" : "secondary"} onClick={() => setMode("frames")}>
-          Start and end
-        </Button>
-        <Button variant={mode === "act" ? "primary" : "secondary"} onClick={() => setMode("act")}>
-          Act
-        </Button>
+      <PageTitle title="Prepare your clip." lede="Set the pictures, the scene and how it should sound." />
+      <Label>01 Create</Label>
+      <div className="mb-5 grid grid-cols-2 gap-2">
+        <Choice on={false} onClick={() => void navigate({ to: "/shoot" })}>
+          Image
+        </Choice>
+        <Choice on onClick={() => undefined}>
+          Video
+        </Choice>
       </div>
+      <Label>02 Make video from</Label>
+      <div className="mb-5 grid grid-cols-2 gap-2.5">
+        {(
+          [
+            ["frames", "Start and end", "Two pictures"],
+            ["act", "Models", "One or two people"],
+          ] as const
+        ).map(([id, title, note]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={mode === id}
+            onClick={() => setMode(id)}
+            className={`rounded-lg border bg-card p-3 text-left ${mode === id ? "border-ink ring-[1.5px] ring-ink" : "border-line"}`}
+          >
+            <span className="block text-[15px] font-semibold leading-5">{title}</span>
+            <span className="block text-[13px] leading-[18px] text-muted">{note}</span>
+          </button>
+        ))}
+      </div>
+      <Label>{mode === "frames" ? "03 Frames" : "03 Models"}</Label>
 
       {mode === "frames" ? (
         <section className="mb-6">
           <p className="mb-3 text-sm leading-relaxed text-muted">
-            Tap Start or End, then choose a photograph. The clip moves from the first to the second.
+            Tap Start or End, then choose a photo. The clip moves from the first to the second.
           </p>
           <div className="grid grid-cols-2 gap-3">
             <FrameSlot
@@ -612,7 +631,7 @@ function VideoPage() {
                 </Button>
               </div>
               {frames.length === 0 ? (
-                <p className="text-sm text-muted">Shoot a post first. Ready photographs show up here.</p>
+                <p className="text-sm text-muted">Shoot some photos first. They show up here.</p>
               ) : (
                 <ul className="grid grid-cols-3 gap-2">
                   {frames.map((frame) => {
@@ -651,7 +670,7 @@ function VideoPage() {
       ) : (
         <section className="mb-6">
           <p className="mb-3 text-sm leading-relaxed text-muted">
-            The clip starts on the first person’s face photo. A second person is named in the table.
+            Choose one or two. Each needs a face and a body photo.
           </p>
           <ul className="mb-4 flex gap-2 overflow-x-auto">
             {personas.map((person) => {
@@ -688,29 +707,15 @@ function VideoPage() {
               })
             }
             onLinkChange={(id, value) => setOverrideLinks((current) => ({ ...current, [id]: value }))}
-            onPick={(id) => {
-              overrideTarget.current = id;
-              overrideFile.current?.click();
-            }}
+            onFiles={(id, files) => void saveActFile(id, files)}
             onRemove={(id) => void clearActImage(id)}
             onLink={(id, event) => void readActLink(id, event)}
-          />
-          <input
-            ref={overrideFile}
-            className="sr-only"
-            type="file"
-            accept="image/*"
-            onChange={(event) => {
-              const id = overrideTarget.current;
-              if (id) void saveActFile(id, event.target.files);
-              event.target.value = "";
-            }}
           />
         </section>
       )}
 
       <div className="mb-4">
-        <p className="mb-2 text-sm font-medium">Product</p>
+        <Label side="Optional">04 Product or props</Label>
         <div className="flex gap-3">
           <button
             type="button"
@@ -762,21 +767,22 @@ function VideoPage() {
         ) : null}
       </div>
       <div className="mb-4">
-        <FieldLabel htmlFor="description">Description</FieldLabel>
+        <Label>05 Scene</Label>
         <TextArea
           id="description"
+          aria-label="Describe the scene"
           value={description}
           maxLength={500}
-          placeholder="What the clip is."
+          placeholder="Describe the scene and what happens in it"
           onChange={(event) => setDescription(event.target.value)}
         />
       </div>
       <div className="mb-4">
-        <FieldLabel htmlFor="table" hint="Character, action, dialogue, camera">
-          Table
-        </FieldLabel>
+        <Label>06 Shot list</Label>
+        <p className="mb-2 px-1 text-[13px] leading-[18px] text-muted">Paste rows from Excel: character, action, dialogue, camera.</p>
         <TextArea
           id="table"
+          aria-label="Shot list"
           value={table}
           maxLength={1200}
           placeholder={"Character\tAction\tDialogue\tCamera\nRaji\tturns and laughs\tcome here\tslow push in"}
@@ -784,7 +790,7 @@ function VideoPage() {
         />
       </div>
       <div className="mb-4">
-        <p className="mb-2 text-sm font-medium">Tone of voice</p>
+        <Label>07 Tone of voice</Label>
         <div className="flex flex-wrap gap-2">
           {VOICE_TONES.map((item) => (
             <button
@@ -814,16 +820,17 @@ function VideoPage() {
           onChange={(event) => setClipName(event.target.value)}
         />
       </div>
-      <div className="mb-4 flex gap-2">
-        <Button variant={duration === 6 ? "primary" : "secondary"} onClick={() => setDuration(6)}>
-          6 seconds
-        </Button>
-        <Button variant={duration === 10 ? "primary" : "secondary"} onClick={() => setDuration(10)}>
-          10 seconds
-        </Button>
+      <Label>08 Length</Label>
+      <div className="mb-5 grid grid-cols-2 gap-2">
+        <Choice on={duration === 6} onClick={() => setDuration(6)}>
+          6 sec
+        </Choice>
+        <Choice on={duration === 10} onClick={() => setDuration(10)}>
+          10 sec
+        </Choice>
       </div>
-      <Button disabled={busy} onClick={() => void make()}>
-        {busy ? "Starting" : "Make clip"}
+      <Button full disabled={busy} onClick={() => void make()}>
+        {busy ? "Starting" : `Shoot ${duration}-second clip`}
       </Button>
       {error ? (
         <p role="alert" className="mt-3 text-sm leading-relaxed text-danger">
@@ -833,7 +840,7 @@ function VideoPage() {
       {notice ? <p className="mt-3 text-sm leading-relaxed text-muted">{notice}</p> : null}
 
       <section className="mt-8">
-        <h2 className="mb-3 text-lg font-medium">Clips</h2>
+        <Label>Your clips</Label>
         {clips.length === 0 ? <p className="text-sm text-muted">None yet.</p> : null}
         <ul className="grid gap-4">
           {clipStacks(clips).map((stack) => {
@@ -917,7 +924,7 @@ function VideoPage() {
                 <div className="mt-3">
                   <ClipView blobId={clip.blobId} />
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <Button onClick={() => void postClip(clip)}>Post to Instagram</Button>
+                    <Button onClick={() => void postClip(clip)}>Share</Button>
                     <Button variant="secondary" onClick={() => void downloadClip(clip)}>
                       Download
                     </Button>
@@ -1024,7 +1031,7 @@ function ActLook({
   onEnvironment,
   onCostume,
   onLinkChange,
-  onPick,
+  onFiles,
   onRemove,
   onLink,
 }: {
@@ -1036,36 +1043,31 @@ function ActLook({
   onEnvironment: (next: SceneOverride) => void;
   onCostume: (personaId: string, patch: Partial<PersonaCostume>) => void;
   onLinkChange: (id: string, value: string) => void;
-  onPick: (id: string) => void;
+  onFiles: (id: string, files: FileList | null) => void;
   onRemove: (id: string) => void;
   onLink: (id: string, event: FormEvent) => void;
 }) {
   return (
     <div className="mb-4">
-      <h3 className="mb-2 text-sm font-medium">Common environment</h3>
-      <ul className="mb-4 grid gap-3">
+      <div className="mb-5">
         <OverrideCard
           id="environment"
-          label="Common environment"
-          uses="environment and setting"
+          label="Environment"
           enabled={environment.enabled}
           note={environment.note}
           blobId={environment.blobId}
-          sourceUrl={environment.sourceUrl}
           link={links.environment ?? ""}
           linking={linking === "environment"}
-          emptyHint="Add a description, a picture, or a link. Until then, the place is not set."
           onToggle={(enabled) => onEnvironment({ ...environment, enabled })}
-          onNote={(note) => onEnvironment({ ...environment, note })}
-          onPick={() => onPick("environment")}
+          onNote={(note) => onEnvironment({ ...environment, note, enabled: Boolean(note.trim() || environment.blobId) })}
+          onFiles={(files) => onFiles("environment", files)}
           onRemove={() => onRemove("environment")}
           onLinkChange={(value) => onLinkChange("environment", value)}
           onLink={(event) => onLink("environment", event)}
         />
-      </ul>
-      <h3 className="mb-2 text-sm font-medium">Costume</h3>
-      {people.length === 0 ? <p className="mb-4 text-sm text-muted">Choose a person to set a costume.</p> : null}
-      <ul className="grid gap-3">
+      </div>
+            {people.length === 0 ? <p className="mb-4 text-sm text-muted">Select a model to set a costume.</p> : null}
+      <div className="grid gap-5">
         {people.map((person) => {
           const item = costumes.find((entry) => entry.personaId === person.id) ?? emptyCostume(person.id);
           const key = `costume:${person.id}`;
@@ -1074,24 +1076,21 @@ function ActLook({
               key={person.id}
               id={key}
               label={`${person.name}’s costume`}
-              uses="this person’s clothing and costume"
               enabled={item.enabled}
               note={item.note}
               blobId={item.blobId}
-              sourceUrl={item.sourceUrl}
               link={links[key] ?? ""}
               linking={linking === key}
-              emptyHint="Add a description, a picture, or a link. Until then, the costume is not set."
               onToggle={(enabled) => onCostume(person.id, { enabled })}
-              onNote={(note) => onCostume(person.id, { note })}
-              onPick={() => onPick(key)}
+              onNote={(note) => onCostume(person.id, { note, enabled: Boolean(note.trim() || item.blobId) })}
+              onFiles={(files) => onFiles(key, files)}
               onRemove={() => onRemove(key)}
               onLinkChange={(value) => onLinkChange(key, value)}
               onLink={(event) => onLink(key, event)}
             />
           );
         })}
-      </ul>
+      </div>
     </div>
   );
 }
@@ -1112,17 +1111,20 @@ function FrameSlot({
       <button
         type="button"
         onClick={onOpen}
-        className="flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-md border border-dashed border-line bg-paper-2 text-sm text-muted"
+        className="flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-md border border-dashed border-[#b8b8b8] bg-card text-sm font-semibold"
       >
         {blobId ? <BlobImage blobId={blobId} alt="" className="size-full object-cover" /> : label}
       </button>
       {blobId ? (
         <button
           type="button"
-          className="absolute right-1 top-1 min-h-11 rounded-full bg-paper px-2 text-xs"
+          aria-label={`Remove ${label.toLowerCase()} picture`}
+          className="absolute right-0 top-0 flex size-11 items-center justify-center"
           onClick={onClear}
         >
-          Clear
+          <span className="flex size-6 items-center justify-center rounded-full bg-ink text-card">
+            <CrossIcon size={14} />
+          </span>
         </button>
       ) : null}
       {blobId ? <span className="mt-1 block text-center text-xs text-muted">{label}</span> : null}

@@ -1,111 +1,81 @@
 import type { FormEvent } from "react";
 import { BlobImage } from "@/components/take/blob-image";
-import { Button } from "@/components/ui/button";
-import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
+import { CrossIcon } from "@/components/take/icons";
+import { LinkField, Switch } from "@/components/take/parts";
+import { TextArea } from "@/components/ui/field";
 
+/** Words and one picture for a single part of the photo. Adding either turns it on. */
 export function OverrideCard({
   id,
   label,
-  uses,
   enabled,
   note,
   blobId,
-  sourceUrl,
   link,
   linking,
   onToggle,
   onNote,
-  onPick,
+  onFiles,
   onRemove,
   onLinkChange,
   onLink,
-  emptyHint = "Add a description, a picture, or a link. Until then, this stays with the main reference.",
 }: {
   id: string;
   label: string;
-  uses: string;
   enabled: boolean;
   note: string;
   blobId: string | null;
-  sourceUrl: string;
   link: string;
   linking: boolean;
   onToggle: (enabled: boolean) => void;
   onNote: (note: string) => void;
-  onPick: () => void;
+  onFiles: (files: FileList | null) => void;
   onRemove: () => void;
   onLinkChange: (value: string) => void;
   onLink: (event: FormEvent) => void;
-  emptyHint?: string;
 }) {
+  const filled = Boolean(note.trim() || blobId);
   return (
-    <li className="rounded-lg border border-line bg-card p-3">
-      <button
-        type="button"
-        aria-pressed={enabled}
-        className={`flex min-h-11 w-full items-center justify-between rounded-md px-3 text-left text-sm font-medium ${
-          enabled ? "bg-ink text-paper" : "bg-paper text-ink"
-        }`}
-        onClick={() => onToggle(!enabled)}
-      >
-        <span>{label}</span>
-        <span>{enabled ? "On" : "Off"}</span>
-      </button>
-      {enabled ? (
-        <div className="mt-3">
-          <FieldLabel htmlFor={`over-${id}`}>{`Describe ${label.toLowerCase()}`}</FieldLabel>
-          <TextArea
-            id={`over-${id}`}
-            value={note}
-            maxLength={400}
-            placeholder={`Only the ${uses}`}
-            onChange={(event) => onNote(event.target.value)}
-          />
-          <div className="mt-3 flex items-center gap-3">
-            {blobId ? (
-              <BlobImage blobId={blobId} alt="" className="size-16 shrink-0 rounded-md" />
-            ) : (
-              <div className="flex size-16 shrink-0 items-center justify-center rounded-md bg-paper-2 text-center text-xs text-muted">
-                No picture
-              </div>
-            )}
-            <div className="flex min-w-0 flex-col gap-2">
-              <Button variant="secondary" onClick={onPick}>
-                {blobId ? "Replace picture" : "Add picture"}
-              </Button>
-              {blobId ? (
-                <Button variant="ghost" onClick={onRemove}>
-                  Remove picture
-                </Button>
-              ) : null}
-            </div>
-          </div>
-          <p className="mt-2 text-xs leading-relaxed text-faint">Used only for {uses}. Not the face or the body.</p>
-          <form className="mt-3 flex flex-col gap-2" onSubmit={onLink}>
-            <FieldLabel htmlFor={`over-link-${id}`}>Reference link</FieldLabel>
-            <TextField
-              id={`over-link-${id}`}
-              name={`over-link-${id}`}
-              inputMode="url"
-              autoComplete="off"
-              autoCapitalize="off"
-              autoCorrect="off"
-              placeholder="Instagram post, or a direct image link"
-              value={link}
-              onChange={(event) => onLinkChange(event.target.value)}
-            />
-            <Button type="submit" variant="secondary" disabled={linking}>
-              {linking ? "Reading link" : "Use link"}
-            </Button>
-          </form>
-          {sourceUrl ? <p className="mt-2 truncate text-xs text-faint">{sourceUrl}</p> : null}
-          {!note.trim() && !blobId ? (
-            <p className="mt-2 text-xs leading-relaxed text-faint">
-              {emptyHint}
-            </p>
-          ) : null}
+    <div className="grid gap-2">
+      <label htmlFor={`over-${id}`} className="text-sm font-semibold">
+        {label}
+      </label>
+      <TextArea
+        id={`over-${id}`}
+        className="min-h-20"
+        value={note}
+        maxLength={400}
+        placeholder="Describe it"
+        onChange={(event) => onNote(event.target.value)}
+      />
+      {blobId ? (
+        <div className="relative w-24">
+          <BlobImage blobId={blobId} alt={`${label} picture`} className="h-[120px] w-24 rounded-md" />
+          <button
+            type="button"
+            aria-label={`Remove the ${label} picture`}
+            onClick={onRemove}
+            className="absolute right-0 top-0 flex size-11 items-center justify-center"
+          >
+            <span className="flex size-6 items-center justify-center rounded-full bg-ink text-card">
+              <CrossIcon size={14} />
+            </span>
+          </button>
         </div>
-      ) : null}
-    </li>
+      ) : (
+        <LinkField
+          name={`over-link-${id}`}
+          label={`${label}, picture link`}
+          placeholder="Paste image link"
+          value={link}
+          busy={linking}
+          action="Add"
+          onChange={onLinkChange}
+          onSubmit={onLink}
+          onFiles={onFiles}
+        />
+      )}
+      {filled ? <Switch label="Use in this shoot" on={enabled} onToggle={() => onToggle(!enabled)} /> : null}
+    </div>
   );
 }

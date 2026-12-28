@@ -10,7 +10,10 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as EditRouteImport } from './routes/edit'
 import { Route as GalleryRouteImport } from './routes/gallery'
+import { Route as PostRouteImport } from './routes/post'
+import { Route as ShootRouteImport } from './routes/shoot'
 import { Route as VideoRouteImport } from './routes/video'
 import { Route as PeopleIndexRouteImport } from './routes/people/index'
 import { Route as PeoplePersonaIdRouteImport } from './routes/people/$personaId'
@@ -22,9 +25,24 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const EditRoute = EditRouteImport.update({
+  id: '/edit',
+  path: '/edit',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const GalleryRoute = GalleryRouteImport.update({
   id: '/gallery',
   path: '/gallery',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PostRoute = PostRouteImport.update({
+  id: '/post',
+  path: '/post',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ShootRoute = ShootRouteImport.update({
+  id: '/shoot',
+  path: '/shoot',
   getParentRoute: () => rootRouteImport,
 } as any)
 const VideoRoute = VideoRouteImport.update({
@@ -55,7 +73,10 @@ const PostsPostIdRoute = PostsPostIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/edit': typeof EditRoute
   '/gallery': typeof GalleryRoute
+  '/post': typeof PostRoute
+  '/shoot': typeof ShootRoute
   '/video': typeof VideoRoute
   '/people/$personaId': typeof PeoplePersonaIdRoute
   '/posts/$postId': typeof PostsPostIdRoute
@@ -64,7 +85,10 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/edit': typeof EditRoute
   '/gallery': typeof GalleryRoute
+  '/post': typeof PostRoute
+  '/shoot': typeof ShootRoute
   '/video': typeof VideoRoute
   '/people/$personaId': typeof PeoplePersonaIdRoute
   '/posts/$postId': typeof PostsPostIdRoute
@@ -74,7 +98,10 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/edit': typeof EditRoute
   '/gallery': typeof GalleryRoute
+  '/post': typeof PostRoute
+  '/shoot': typeof ShootRoute
   '/video': typeof VideoRoute
   '/people/$personaId': typeof PeoplePersonaIdRoute
   '/posts/$postId': typeof PostsPostIdRoute
@@ -85,7 +112,10 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/edit'
     | '/gallery'
+    | '/post'
+    | '/shoot'
     | '/video'
     | '/people/$personaId'
     | '/posts/$postId'
@@ -94,7 +124,10 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/edit'
     | '/gallery'
+    | '/post'
+    | '/shoot'
     | '/video'
     | '/people/$personaId'
     | '/posts/$postId'
@@ -103,7 +136,10 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/edit'
     | '/gallery'
+    | '/post'
+    | '/shoot'
     | '/video'
     | '/people/$personaId'
     | '/posts/$postId'
@@ -113,7 +149,10 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  EditRoute: typeof EditRoute
   GalleryRoute: typeof GalleryRoute
+  PostRoute: typeof PostRoute
+  ShootRoute: typeof ShootRoute
   VideoRoute: typeof VideoRoute
   PeoplePersonaIdRoute: typeof PeoplePersonaIdRoute
   PostsPostIdRoute: typeof PostsPostIdRoute
@@ -130,11 +169,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/edit': {
+      id: '/edit'
+      path: '/edit'
+      fullPath: '/edit'
+      preLoaderRoute: typeof EditRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/gallery': {
       id: '/gallery'
       path: '/gallery'
       fullPath: '/gallery'
       preLoaderRoute: typeof GalleryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/post': {
+      id: '/post'
+      path: '/post'
+      fullPath: '/post'
+      preLoaderRoute: typeof PostRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/shoot': {
+      id: '/shoot'
+      path: '/shoot'
+      fullPath: '/shoot'
+      preLoaderRoute: typeof ShootRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/video': {
@@ -177,7 +237,10 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  EditRoute: EditRoute,
   GalleryRoute: GalleryRoute,
+  PostRoute: PostRoute,
+  ShootRoute: ShootRoute,
   VideoRoute: VideoRoute,
   PeoplePersonaIdRoute: PeoplePersonaIdRoute,
   PostsPostIdRoute: PostsPostIdRoute,

@@ -3,13 +3,16 @@ import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { OverrideCard } from "@/components/take/override-card";
 import { LightPreview } from "@/components/take/light-preview";
-import { BackLink, Panel } from "@/components/take/shell";
+import { ArrowIcon, BackIcon, CrossIcon, MinusIcon, NextIcon, PlusIcon, TickIcon } from "@/components/take/icons";
+import { Choice, ConfirmBox, Fold, Lightbox, LinkField, Sheet, Switch, UndoBar, lightboxButton, useUndo } from "@/components/take/parts";
+import { BackButton, BackLink, Label, PageTitle, Panel } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
-import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
+import { TextArea, TextField } from "@/components/ui/field";
 import { getBlob, putBlob } from "@/lib/take/db";
 import { analyzePersona, beginTake, draftCaption, fetchInstagram, pullImage, pullPublicImage, readTake, stopTake, suggestInteractions } from "@/lib/take/functions";
-import { instagramTarget } from "@/lib/take/ig-parse";
+import { instagramTarget, isInstagramHost } from "@/lib/take/ig-parse";
 import { blobToApiDataUrl, blobToDataUrl, coverOverridePerson, dataUrlToBlob, downloadBlob, fileToJpegBlob } from "@/lib/take/images";
+import { readStep, useCurrentShoot, type Step } from "@/lib/take/current";
 import { useStudio } from "@/lib/take/store";
 import { onResume } from "@/lib/take/resume";
 import {
@@ -22,7 +25,6 @@ import {
   coverBlobId,
   liveOverrides,
   matchReport,
-  overrideImageCount,
   shotPictureCount,
   emptyCostume,
   personaCanTake,
@@ -40,6 +42,7 @@ import {
 } from "@/lib/take/types";
 
 export const Route = createFileRoute("/posts/$postId")({
+  validateSearch: (search: Record<string, unknown>): { step?: Step } => ({ step: readStep(search.step) }),
   component: PostPage,
 });
 
@@ -53,7 +56,7 @@ function personStatus(person: Persona): string {
   if (!photosOf(person, "face").length) return "Needs a face";
   if (!photosOf(person, "body").length) return "Needs a body";
   if (!personaCanTake(person)) return "Needs a reading";
-  return `Angles ${matchReport(person).face}`;
+  return `${matchReport(person).face}% likeness`;
 }
 
 function identityLine(person: Persona): string {
@@ -113,6 +116,8 @@ function whenActive(): Promise<void> {
   });
 }
 
+const CREATIVE = ["costume", "pose", "expression", "environment"] as const;
+
 function PostPage() {
   const { postId } = Route.useParams();
   const ready = useStudio((state) => state.ready);
@@ -121,8 +126,8 @@ function PostPage() {
   if (!post) {
     return (
       <>
-        <BackLink to="/posts" label="Posts" />
-        <p className="text-sm text-muted">This post isn’t on this phone.</p>
+        <BackLink to="/posts" label="Shoots" />
+        <p className="text-sm text-muted">This shoot isn’t on this phone.</p>
       </>
     );
   }
@@ -131,6 +136,8 @@ function PostPage() {
 
 function PostStudio({ postId }: { postId: string }) {
   const navigate = useNavigate();
+  const search = Route.useSearch();
+  const remember = useCurrentShoot((state) => state.remember);
   const post = useStudio((state) => state.posts.find((item) => item.id === postId));
   const personas = useStudio((state) => state.personas);
   const patchPost = useStudio((state) => state.patchPost);
@@ -147,14 +154,16 @@ function PostStudio({ postId }: { postId: string }) {
   const setOverrideImage = useStudio((state) => state.setOverrideImage);
   const setCostume = useStudio((state) => state.setCostume);
   const setCostumeImage = useStudio((state) => state.setCostumeImage);
-  const uploadRef = useRef<HTMLInputElement>(null);
-  const overrideFile = useRef<HTMLInputElement>(null);
-  const overrideTarget = useRef<string | null>(null);
+  const createPost = useStudio((state) => state.createPost);
+  const [adding, setAdding] = useState(false);
+  const [preview, setPreview] = useState<number | null>(null);
+  const referenceUndo = useUndo((id) => removeReference(postId, id));
+  const frameUndo = useUndo((id) => removeFrame(postId, id));
   const [link, setLink] = useState(post?.instagramUrl ?? "");
   const [overrideLinks, setOverrideLinks] = useState<Record<string, string>>({});
   const [linkingPart, setLinkingPart] = useState<string | null>(null);
   const [loadingLink, setLoadingLink] = useState(false);
-  const [taking, setTaking] = useState(false);
+  const [takingNow, setTaking] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -162,9 +171,14 @@ function PostStudio({ postId }: { postId: string }) {
   const [stack, setStack] = useState(0);
   const [busyFrame, setBusyFrame] = useState<string | null>(null);
   const [readingPair, setReadingPair] = useState(false);
-  const [overrideTab, setOverrideTab] = useState<ScenePartId>("pose");
+  const [creativeTab, setCreativeTab] = useState<(typeof CREATIVE)[number]>("costume");
   const resumeRef = useRef<() => void>(() => undefined);
   const stopRequested = useRef(false);
+
+  useEffect(() => remember(postId), [postId, remember]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [search.step]);
 
   useEffect(() => {
     const kick = () => {
@@ -180,17 +194,13 @@ function PostStudio({ postId }: { postId: string }) {
     };
   }, [postId]);
 
-  if (!post) return <p className="text-sm text-muted">This post isn’t on this phone.</p>;
+  if (!post) return <p className="text-sm text-muted">This shoot isn’t on this phone.</p>;
 
-  const persona = personas.find((item) => item.id === post.personaId) ?? null;
   const personaIds = chosenPersonaIds(post);
   const pickedPeople = personaIds
     .map((id) => personas.find((item) => item.id === id))
     .filter((item): item is Persona => Boolean(item));
-  const selected = post.references.filter((reference) => reference.selected);
   const stackFrames = post.frames.slice().sort((a, b) => a.createdAt - b.createdAt);
-  const stackIndex = Math.min(stack, Math.max(0, stackFrames.length - 1));
-  const currentFrame = stackFrames[stackIndex];
   const pictured = shotPictureCount(post.overrides, post.costumes ?? []);
 
   async function loadLink(event: React.FormEvent) {
@@ -200,7 +210,7 @@ function PostStudio({ postId }: { postId: string }) {
     const typed = field instanceof HTMLInputElement ? field.value : link;
     const url = typed.trim();
     if (!url) {
-      setError("Paste an Instagram link.");
+      setError("Paste a link first.");
       return;
     }
     setLink(url);
@@ -208,6 +218,16 @@ function PostStudio({ postId }: { postId: string }) {
     setError("");
     setNotice("");
     try {
+      if (!isInstagramHost(url) && !instagramTarget(url).ok) {
+        const pulled = await pullPublicImage({ data: { url } });
+        if (!pulled.ok) {
+          setError(pulled.error);
+          return;
+        }
+        await addReferenceBlob(postId, await fileToJpegBlob(dataUrlToBlob(pulled.dataUrl), 1280, 0.86), "upload", url);
+        setLink("");
+        return;
+      }
       const result = await fetchInstagram({ data: { url } });
       if (!result.ok) {
         setError(result.error);
@@ -231,28 +251,32 @@ function PostStudio({ postId }: { postId: string }) {
         instagramUrl: url,
         sourceCaption: result.caption || current?.sourceCaption || "",
         caption: current?.caption || result.caption || "",
-        title: current && current.title !== "New post" ? current.title : result.handle || current?.title || "New post",
+        title: current && !/^New (post|shoot)$/.test(current.title) ? current.title : result.handle || current?.title || "New shoot",
       });
-      if (!added && !failed) setNotice("Those frames are already in this post.");
-      else if (!added) setError("Those frames wouldn’t download. Upload them instead.");
+      if (!added && !failed) setNotice("Those pictures are already here.");
+      else if (!added) setError("Those pictures wouldn’t download. Upload them instead.");
       else if (failed) setNotice(`Added ${added}. ${failed} wouldn’t download.`);
       else if (result.images.length === 1) {
-        setNotice("Loaded 1 frame. If this post is a carousel and the rest are missing, upload those pictures.");
-      } else setNotice(`Loaded ${added} frame${added === 1 ? "" : "s"}. Tap the ones to use.`);
+        setNotice("Loaded 1 picture. If the link has more and they’re missing, upload them.");
+      } else setNotice(`Loaded ${added} pictures. Each ticked one makes its own photo.`);
     } catch (err) {
       setError(message(err));
     } finally {
       setLoadingLink(false);
+      setAdding(false);
     }
   }
 
   async function onUpload(list: FileList | null) {
     if (!list?.length) return;
+    // The input is emptied once this returns, so keep the files first.
+    const files = [...list].slice(0, 20);
+    setAdding(false);
     setError("");
     setNotice("");
     let added = 0;
     let failed = 0;
-    for (const file of [...list].slice(0, 20)) {
+    for (const file of files) {
       try {
         const blob = await fileToJpegBlob(file, 1280, 0.86);
         await addReferenceBlob(postId, blob, "upload");
@@ -502,17 +526,17 @@ function PostStudio({ postId }: { postId: string }) {
   async function ensureReadable(personId: string): Promise<boolean> {
     const person = useStudio.getState().personas.find((item) => item.id === personId);
     if (!person) {
-      setError("Choose a person.");
+      setError("Select a model.");
       return false;
     }
     const faces = photosOf(person, "face");
     const bodies = photosOf(person, "body");
     if (!faces.length) {
-      setError(`Add a face photo for ${person.name}. The take uses that face only.`);
+      setError(`Add a face photo for ${person.name}.`);
       return false;
     }
     if (!bodies.length) {
-      setError(`Add a clothed body photo for ${person.name}. The take uses that body, not the person in the main reference.`);
+      setError(`Add a clothed body photo for ${person.name}.`);
       return false;
     }
     if (person.analysis && !person.analysis.refused && person.analysis.imagePrompt.trim()) return true;
@@ -555,21 +579,22 @@ function PostStudio({ postId }: { postId: string }) {
     if (!livePost) return;
     const ids = chosenPersonaIds(livePost);
     if (!ids.length) {
-      setError("Choose a person.");
+      setError("Select a model.");
       return;
     }
     if (shotPictureCount(livePost.overrides, livePost.costumes ?? []) > MAX_OVERRIDE_IMAGES) {
       setError("Only two override pictures can go with the face, the body, and the main reference.");
       return;
     }
-    const picked = livePost.references.filter((reference) => reference.selected);
-    const chosen = picked.length ? picked : livePost.references;
+    const present = livePost.references.filter((reference) => reference.id !== referenceUndo.hidden);
+    const picked = present.filter((reference) => reference.selected);
+    const chosen = picked.length ? picked : present;
     if (!chosen.length) {
-      setError("Show frames from the Instagram link, or upload pictures.");
+      setError("Add a reference picture first.");
       return;
     }
     if (chosen.length > 6) {
-      setError("Shoot up to six frames at a time.");
+      setError("Shoot up to six pictures at a time. Untick some.");
       return;
     }
     setTaking(true);
@@ -600,9 +625,13 @@ function PostStudio({ postId }: { postId: string }) {
         };
         version += 1;
         await addFrame(postId, frame);
+        if (index === 0) {
+          setStack(livePost.frames.length);
+          void navigate({ to: "/posts/$postId", params: { postId }, search: { step: "edit" } });
+        }
         await runTake(frame, reference.blobId);
       }
-      setNotice(stopRequested.current ? "Shoot stopped." : "New shoots are below. You can leave and come back.");
+      setNotice(stopRequested.current ? "Shoot stopped." : "");
     } finally {
       setTaking(false);
       setProgress("");
@@ -614,7 +643,7 @@ function PostStudio({ postId }: { postId: string }) {
     const frame = live?.frames.find((item) => item.id === frameId);
     const reference = live?.references.find((item) => item.id === frame?.referenceId);
     if (!live || !frame || (!reference && !frame.fromFrameId)) {
-      setError("That reference was removed.");
+      setError("That reference was removed, so this photo can’t be shot again.");
       return;
     }
     const next: Frame = {
@@ -678,7 +707,7 @@ function PostStudio({ postId }: { postId: string }) {
         await addFrame(postId, frame);
         await runTake(frame, "");
       }
-      setNotice(stopRequested.current ? "Shoot stopped." : "More photographs from that shoot are below.");
+      setNotice(stopRequested.current ? "Shoot stopped." : "");
     } finally {
       setTaking(false);
       setProgress("");
@@ -692,7 +721,7 @@ function PostStudio({ postId }: { postId: string }) {
       return;
     }
     setError("");
-    setNotice("Saved on this phone. Open it from Posts whenever you want to edit.");
+    setNotice("Saved on this phone.");
   }
 
   async function onOverrideFile(id: string, list: FileList | null) {
@@ -784,7 +813,7 @@ function PostStudio({ postId }: { postId: string }) {
     const livePost = useStudio.getState().posts.find((item) => item.id === postId);
     const livePersona = useStudio.getState().personas.find((item) => item.id === livePost?.personaId);
     if (!livePersona) {
-      setError("Choose a person before drafting a caption.");
+      setError("Select a model before writing a caption.");
       return;
     }
     setBusyFrame("caption");
@@ -826,7 +855,7 @@ function PostStudio({ postId }: { postId: string }) {
 
   async function downloadReady() {
     const live = useStudio.getState().posts.find((item) => item.id === postId);
-    const frames = (live?.frames.filter((frame) => frame.status === "ready" && frame.blobId) ?? []).slice().sort(
+    const frames = (live?.frames.filter((frame) => frame.status === "ready" && frame.blobId && frame.keep !== false && frame.id !== frameUndo.hidden) ?? []).slice().sort(
       (a, b) => a.createdAt - b.createdAt,
     );
     const name = slugName(live?.title || "post");
@@ -835,14 +864,14 @@ function PostStudio({ postId }: { postId: string }) {
       if (!frame?.blobId) continue;
       const blob = await getBlob(frame.blobId);
       if (!blob) continue;
-      downloadBlob(blob, `shoot-${name}-${versionName(frame.version || index + 1)}.jpg`);
+      downloadBlob(blob, `studio-${name}-${versionName(frame.version || index + 1)}.jpg`);
       await new Promise((resolve) => window.setTimeout(resolve, 350));
     }
   }
 
   async function sharePost() {
     const live = useStudio.getState().posts.find((item) => item.id === postId);
-    const frames = (live?.frames.filter((frame) => frame.status === "ready" && frame.blobId) ?? []).slice().sort(
+    const frames = (live?.frames.filter((frame) => frame.status === "ready" && frame.blobId && frame.keep !== false && frame.id !== frameUndo.hidden) ?? []).slice().sort(
       (a, b) => a.createdAt - b.createdAt,
     );
     const files: File[] = [];
@@ -852,7 +881,7 @@ function PostStudio({ postId }: { postId: string }) {
       if (!frame?.blobId) continue;
       const blob = await getBlob(frame.blobId);
       if (!blob) continue;
-      files.push(new File([blob], `shoot-${name}-${versionName(frame.version || index + 1)}.jpg`, { type: "image/jpeg" }));
+      files.push(new File([blob], `studio-${name}-${versionName(frame.version || index + 1)}.jpg`, { type: "image/jpeg" }));
     }
     const text = live?.caption.trim() ?? "";
     if (text) {
@@ -864,11 +893,11 @@ function PostStudio({ postId }: { postId: string }) {
     }
     try {
       if (files.length && navigator.canShare?.({ files })) {
-        await navigator.share({ files, title: live?.title || "Shoot" });
+        await navigator.share({ files, title: live?.title || "STUDIO" });
         setNotice(
           text
-            ? "Instagram can take this stack as one post. The caption is copied — paste it there."
-            : "Instagram can take this stack as one post.",
+            ? "The caption is copied. Paste it in Instagram."
+            : "Finish the post in Instagram.",
         );
         setError("");
         return;
@@ -882,623 +911,226 @@ function PostStudio({ postId }: { postId: string }) {
       setError(message(err));
       return;
     }
-    setError("This phone can’t hand a stack to Instagram. Download the photographs and add them as one carousel.");
+    setError("This device can’t share straight to Instagram. Download the photos and add them there.");
   }
 
-  return (
+  async function suggestPair() {
+    const reference = post?.references.find((item) => item.selected) ?? post?.references[0];
+    if (!reference) return;
+    setReadingPair(true);
+    setError("");
+    try {
+      const blob = await getBlob(reference.blobId);
+      if (!blob) throw new Error("That reference is missing.");
+      const result = await suggestInteractions({ data: { sceneDataUrl: await blobToApiDataUrl(blob) } });
+      if (!result.ok) throw new Error(result.error);
+      await patchPost(postId, { interactionTags: result.tags });
+      if (!result.tags.length) setNotice("The reference shows one person, so there was nothing to suggest.");
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setReadingPair(false);
+    }
+  }
+
+  const linkField = (
+    <LinkField
+      name="ig-link"
+      label="Paste image link"
+      placeholder="Paste image link"
+      value={link}
+      busy={loadingLink}
+      action="Show photos"
+      multiple
+      onChange={setLink}
+      onSubmit={(event) => void loadLink(event)}
+      onFiles={(files) => void onUpload(files)}
+    />
+  );
+
+  const step: Step = search.step ?? "shoot";
+  const references = post.references.filter((item) => item.id !== referenceUndo.hidden);
+  const frames = stackFrames.filter((item) => item.id !== frameUndo.hidden);
+  const chosenCount = references.filter((item) => item.selected).length || references.length;
+  const readyFrames = frames.filter((frame) => frame.status === "ready" && frame.blobId);
+  const kept = readyFrames.filter((frame) => frame.keep !== false);
+  const viewing = frames[Math.min(stack, Math.max(0, frames.length - 1))];
+  const go = (next: Step) => void navigate({ to: "/posts/$postId", params: { postId }, search: { step: next } });
+
+  const undoBar = referenceUndo.hidden ? (
+    <UndoBar text="Image removed" onUndo={referenceUndo.undo} />
+  ) : frameUndo.hidden ? (
+    <UndoBar text="Photo removed" onUndo={frameUndo.undo} />
+  ) : null;
+
+  const messages = (
     <>
-      <BackLink to="/posts" label="Posts" />
-      <div className="mb-8 max-w-xl">
-        <FieldLabel htmlFor="post-title" hint="Stays on this phone">
-          Post
-        </FieldLabel>
-        <TextField
-          id="post-title"
-          value={post.title}
-          maxLength={80}
-          onChange={(event) => void patchPost(postId, { title: event.target.value })}
-          onBlur={() => {
-            if (!post.title.trim()) void patchPost(postId, { title: "New post" });
-          }}
-        />
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-          <Button variant="secondary" onClick={() => void saveForLater(false)}>
-            Save
-          </Button>
-          <Button variant="secondary" onClick={() => void saveForLater(true)}>
-            Save and close
-          </Button>
-        </div>
-        <p className="mt-2 text-xs leading-relaxed text-faint">
-          {post.savedAt
-            ? "Marked saved. Leave and open it from Posts to keep editing the frames, caption, and switches."
-            : "Everything you change is kept on this phone. Save marks the post to come back to."}
+      {error ? (
+        <p role="alert" className="text-sm font-semibold leading-5 text-danger">
+          {error}
         </p>
-      </div>
+      ) : null}
+      {notice && !error ? (
+        <p role="status" className="text-sm leading-5 text-ink-soft">
+          {notice}
+        </p>
+      ) : null}
+    </>
+  );
 
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
-        <div>
-          <section className="mb-8">
-            <h2 className="mb-1 text-lg font-medium">Main reference</h2>
-            <p className="mb-3 text-sm leading-relaxed text-muted">
-              Photos from the Instagram link, or frames you upload. Selected ones are the main reference.
-              Environment, costume, pose, expression, camera angle, framing, focal length, aperture, and soft or hard light come from here unless you override one.
-              The face and the body never come from these frames. Only the selected persona is used.
-            </p>
-            <form onSubmit={(event) => void loadLink(event)} className="mb-3">
-              <FieldLabel htmlFor="ig-link">Instagram link</FieldLabel>
-              <div className="flex flex-col gap-2">
-                <TextField
-                  id="ig-link"
-                  name="ig-link"
-                  inputMode="url"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  placeholder="https://www.instagram.com/p/…"
-                  value={link}
-                  onChange={(event) => setLink(event.target.value)}
-                />
-                <Button type="submit" variant="secondary" disabled={loadingLink}>
-                  {loadingLink ? "Loading frames" : "Show frames"}
-                </Button>
-              </div>
-            </form>
-            <Button variant="secondary" onClick={() => uploadRef.current?.click()}>
-              Upload frames
-            </Button>
-            <input
-              ref={uploadRef}
-              className="sr-only"
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={(event) => {
-                void onUpload(event.target.files);
-                event.target.value = "";
-              }}
-            />
-            <p className="mt-3 text-sm leading-relaxed text-muted">
-              Tap a thumbnail to use it as the main reference. A carousel link loads every still.
-            </p>
-            {post.references.length > 0 ? (
-              <div className="mt-3 flex gap-2">
-                <Button variant="ghost" className="px-2" onClick={() => void setAllReferences(postId, true)}>
-                  Select all
-                </Button>
-                <Button variant="ghost" className="px-2" onClick={() => void setAllReferences(postId, false)}>
-                  Select none
-                </Button>
-              </div>
-            ) : null}
-            {post.references.length > 0 ? (
-              <div className="mt-3">
-                <ReferenceStack
-                  references={post.references}
-                  onToggle={(id) => void toggleReference(postId, id)}
-                  onRemove={(id) => void removeReference(postId, id)}
-                />
-              </div>
-            ) : null}
-          </section>
-
-          <section className="mb-8">
-            <h2 className="mb-1 text-lg font-medium">People</h2>
-            <p className="mb-3 text-sm leading-relaxed text-muted">
-              Tap to add up to two people. Angles is the face-likeness score: it stays low with one photo and rises when several angles of the same face are saved.
-            </p>
-            {personas.length === 0 ? (
-              <p className="text-sm text-muted">
-                <Link to="/people" className="underline">
-                  Save a person
-                </Link>{" "}
-                before a take.
-              </p>
-            ) : (
-              <ul className="flex gap-2 overflow-x-auto pb-1">
-                {personas.map((item) => {
-                  const on = personaIds.includes(item.id);
-                  return (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        aria-pressed={on}
-                        onClick={() => {
-                          const has = personaIds.includes(item.id);
-                          const next = has
-                            ? personaIds.filter((id) => id !== item.id)
-                            : personaIds.length >= MAX_PERSONAS
-                              ? [personaIds[0] ?? item.id, item.id]
-                              : [...personaIds, item.id];
-                          void patchPost(postId, { personaIds: next, personaId: next[0] ?? null });
-                        }}
-                        className={`flex min-h-11 w-36 items-center gap-2 rounded-lg border px-2 text-left ${
-                          on ? "border-ink bg-ink text-paper" : "border-line bg-card text-ink"
-                        }`}
-                      >
-                        <BlobImage blobId={coverBlobId(item)} alt="" className="size-8 shrink-0 rounded-sm" />
-                        <span className="min-w-0">
-                          <span className="block truncate text-sm font-medium">{item.name}</span>
-                          <span className={`block truncate text-xs ${on ? "text-paper" : "text-muted"}`}>
-                            {personStatus(item)}
-                          </span>
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {pickedPeople.map((person) =>
-              !photosOf(person, "face").length ? (
-                <p key={person.id} className="mt-2 text-sm text-muted">
-                  <Link to="/people/$personaId" params={{ personaId: person.id }} className="underline">
-                    Add face photos
-                  </Link>{" "}
-                  for {person.name}. Several angles raise the score and hold a turned head.
+  if (step === "edit") {
+    const taking = frames.find((frame) => frame.status === "taking");
+    return (
+      <>
+        <PageTitle title="Review & refine." lede="Compare your photos and pick the ones for your post." />
+        <div className="grid gap-5">
+          {messages}
+          {frames.length === 0 ? (
+            <EmptyBox title="No photos yet" body="What you shoot shows up here.">
+              <Button variant="secondary" onClick={() => go("shoot")}>
+                Go to Shoot
+              </Button>
+            </EmptyBox>
+          ) : (
+            <>
+              <Panel>
+                <p className="truncate text-base font-semibold leading-5">{post.title}</p>
+                <p className="mb-2.5 text-[13px] leading-[18px] text-muted">
+                  {readyFrames.length} of {frames.length} {frames.length === 1 ? "photo" : "photos"} ready
                 </p>
-              ) : !photosOf(person, "body").length ? (
-                <p key={person.id} className="mt-2 text-sm text-muted">
-                  <Link to="/people/$personaId" params={{ personaId: person.id }} className="underline">
-                    Add a clothed body photo
-                  </Link>{" "}
-                  for {person.name}.
-                </p>
-              ) : null,
-            )}
-            {pickedPeople.length > 1 ? (
-              <div className="mt-4">
-                <h3 className="mb-2 text-sm font-medium">How they relate</h3>
-                <div className="flex flex-wrap gap-2">
-                  {INTERACTIONS.map((item) => {
-                    const on = (post.interaction || "reference") === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        aria-pressed={on}
-                        onClick={() => void patchPost(postId, { interaction: item.id })}
-                        className={`min-h-11 rounded-full border px-3 text-sm ${on ? "border-ink bg-ink text-paper" : "border-line bg-card"}`}
-                      >
-                        {item.label}
-                      </button>
-                    );
-                  })}
-                  {(post.interactionTags ?? []).map((tag) => {
-                    const on = post.interaction === tag;
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        aria-pressed={on}
-                        onClick={() => void patchPost(postId, { interaction: tag })}
-                        className={`min-h-11 rounded-full border px-3 text-sm ${on ? "border-ink bg-ink text-paper" : "border-line bg-card"}`}
-                      >
-                        {tag}
-                      </button>
-                    );
-                  })}
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="mt-2"
-                  disabled={readingPair || post.references.length === 0}
-                  onClick={() => {
-                    const reference = post.references.find((item) => item.selected) ?? post.references[0];
-                    if (!reference) return;
-                    setReadingPair(true);
-                    setError("");
-                    void (async () => {
-                      try {
-                        const blob = await getBlob(reference.blobId);
-                        if (!blob) throw new Error("That reference is missing.");
-                        const result = await suggestInteractions({ data: { sceneDataUrl: await blobToApiDataUrl(blob) } });
-                        if (!result.ok) throw new Error(result.error);
-                        await patchPost(postId, { interactionTags: result.tags });
-                        if (!result.tags.length) setNotice("The reference shows one person, so no pairing was suggested.");
-                      } catch (err) {
-                        setError(message(err));
-                      } finally {
-                        setReadingPair(false);
-                      }
-                    })();
-                  }}
-                >
-                  {readingPair ? "Reading the reference…" : "Suggest from the reference"}
-                </Button>
-              </div>
-            ) : null}
-          </section>
-
-          <section className="mb-8">
-            <h2 className="mb-1 text-lg font-medium">Look</h2>
-            <p className="mb-3 text-sm leading-relaxed text-muted">
-              These stay off until you turn them on. They change how the photograph is made, not who the person is.
-            </p>
-            <div className="grid gap-2">
-              <LookSwitch
-                label="Realistic look"
-                on={post.realistic === true}
-                onToggle={() => void patchPost(postId, { realistic: post.realistic !== true })}
-              />
-              <LookSwitch
-                label="Amateur photography"
-                on={post.amateur === true}
-                onToggle={() => void patchPost(postId, { amateur: post.amateur !== true })}
-              />
-              <LookSwitch
-                label="Bio realism"
-                on={post.bio === true}
-                onToggle={() => void patchPost(postId, { bio: post.bio !== true })}
-              />
-              <LookSwitch
-                label="Photo realism"
-                on={post.photo === true}
-                onToggle={() => void patchPost(postId, { photo: post.photo !== true })}
-              />
-            </div>
-            <p className="mt-3 text-xs leading-relaxed text-faint">
-              Realistic look keeps pores and uneven features. Amateur photography is a night iPhone snapshot: flash on the face, grain, a slight tilt, and a dark background. Bio realism keeps the face anatomically alive. Photo realism matches the subject to the place: the same light, the same lens, and a real depth of field, so the person is not pasted onto the background.
-            </p>
-          </section>
-
-          <section className="mb-8">
-            <h2 className="mb-1 text-lg font-medium">Light</h2>
-            <p className="mb-3 text-sm leading-relaxed text-muted">
-              Tap a preview to choose. Off, the first tile, keeps the light in the reference. The tiles are graded on this phone.
-            </p>
-            <LightPreview
-              blobId={(post.references.find((item) => item.selected) ?? post.references[0])?.blobId ?? null}
-              light={post.light ?? "reference"}
-              ratio={post.lightRatio ?? "4:1"}
-              onPick={(light) => void patchPost(postId, { light })}
-              onRatio={(lightRatio) => void patchPost(postId, { light: "studio", lightRatio })}
-            />
-            <div className="grid gap-2">
-              <LookSwitch
-                label="Studio lighting"
-                on={post.light === "studio"}
-                onToggle={() => void patchPost(postId, { light: post.light === "studio" ? "reference" : "studio" })}
-              />
-              <LookSwitch
-                label="Only ambient light"
-                on={post.light === "ambient"}
-                onToggle={() => void patchPost(postId, { light: post.light === "ambient" ? "reference" : "ambient" })}
-              />
-              <LookSwitch
-                label="Natural directional light"
-                on={post.light === "natural-soft" || post.light === "natural-hard"}
-                onToggle={() =>
-                  void patchPost(postId, {
-                    light: post.light === "natural-soft" || post.light === "natural-hard" ? "reference" : "natural-soft",
-                  })
-                }
-              />
-            </div>
-            {post.light === "natural-soft" || post.light === "natural-hard" ? (
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <Button
-                  variant={post.light === "natural-soft" ? "primary" : "secondary"}
-                  aria-pressed={post.light === "natural-soft"}
-                  onClick={() => void patchPost(postId, { light: "natural-soft" })}
-                >
-                  Soft
-                </Button>
-                <Button
-                  variant={post.light === "natural-hard" ? "primary" : "secondary"}
-                  aria-pressed={post.light === "natural-hard"}
-                  onClick={() => void patchPost(postId, { light: "natural-hard" })}
-                >
-                  Hard
-                </Button>
-              </div>
-            ) : null}
-            <p className="mt-3 text-xs leading-relaxed text-faint">
-              Studio is a key, a fill, and a rim. Ambient is only the light already in the place. Natural directional is daylight from one side, soft or hard.
-            </p>
-          </section>
-
-          <section className="mb-8">
-            <h2 className="mb-1 text-lg font-medium">Overrides</h2>
-            <p className="mb-3 text-sm leading-relaxed text-muted">
-              Environment is shared. Costume belongs to each person. Everything else starts from the main reference. Turn a switch on only to replace that one variable. The picture or link is used for that variable alone, never for a face or a body.
-            </p>
-            <p className="mb-3 text-xs leading-relaxed text-faint">
-              Override pictures {pictured} of {MAX_OVERRIDE_IMAGES}. The face, the body, and the main reference already use pictures a take can carry.
-            </p>
-            <input
-              ref={overrideFile}
-              className="sr-only"
-              type="file"
-              accept="image/*"
-              onChange={(event) => {
-                const id = overrideTarget.current;
-                if (id) void onOverrideFile(id, event.target.files);
-                event.target.value = "";
-              }}
-            />
-            <h3 className="mb-2 text-sm font-medium">Common environment</h3>
-            <ul className="mb-6 grid gap-3">
-              {SCENE_PARTS.filter((part) => part.id === "environment").map((part) => {
-                const item = post.overrides.find((entry) => entry.id === part.id);
-                return (
-                  <OverrideCard
-                    key={part.id}
-                    id={part.id}
-                    label="Common environment"
-                    uses={part.uses}
-                    enabled={Boolean(item?.enabled)}
-                    note={item?.note ?? ""}
-                    blobId={item?.blobId ?? null}
-                    sourceUrl={item?.sourceUrl ?? ""}
-                    link={overrideLinks[part.id] ?? ""}
-                    linking={linkingPart === part.id}
-                    onToggle={(enabled) => void togglePart(part.id, enabled)}
-                    onNote={(note) => void setOverride(postId, part.id, { note }).catch((err) => setError(message(err)))}
-                    onPick={() => {
-                      overrideTarget.current = part.id;
-                      overrideFile.current?.click();
-                    }}
-                    onRemove={() => void setOverrideImage(postId, part.id, null).catch((err) => setError(message(err)))}
-                    onLinkChange={(value) => setOverrideLinks((current) => ({ ...current, [part.id]: value }))}
-                    onLink={(event) => void onOverrideLink(part.id, event)}
-                  />
-                );
-              })}
-            </ul>
-            <h3 className="mb-2 text-sm font-medium">Costume</h3>
-            {pickedPeople.length === 0 ? <p className="mb-6 text-sm text-muted">Choose a person to set a costume.</p> : null}
-            <ul className="mb-6 grid gap-3">
-              {pickedPeople.map((person) => {
-                const item = (post.costumes ?? []).find((entry) => entry.personaId === person.id) ?? emptyCostume(person.id);
-                const key = `costume:${person.id}`;
-                return (
-                  <OverrideCard
-                    key={person.id}
-                    id={key}
-                    label={`${person.name}’s costume`}
-                    uses="this person’s clothing and costume"
-                    enabled={item.enabled}
-                    note={item.note}
-                    blobId={item.blobId}
-                    sourceUrl={item.sourceUrl}
-                    link={overrideLinks[key] ?? ""}
-                    linking={linkingPart === key}
-                    onToggle={(enabled) => void toggleCostume(person.id, enabled)}
-                    onNote={(note) => void setCostume(postId, person.id, { note }).catch((err) => setError(message(err)))}
-                    onPick={() => {
-                      overrideTarget.current = key;
-                      overrideFile.current?.click();
-                    }}
-                    onRemove={() => void setCostumeImage(postId, person.id, null).catch((err) => setError(message(err)))}
-                    onLinkChange={(value) => setOverrideLinks((current) => ({ ...current, [key]: value }))}
-                    onLink={(event) => void onOverrideLink(key, event)}
-                  />
-                );
-              })}
-            </ul>
-            <div className="mb-3 flex gap-1 overflow-x-auto pb-1">
-              {SCENE_PARTS.filter((part) => part.id !== "environment" && part.id !== "costume").map((part) => {
-                const item = post.overrides.find((entry) => entry.id === part.id);
-                const selectedTab = overrideTab === part.id;
-                return (
-                  <button
-                    key={part.id}
-                    type="button"
-                    aria-selected={selectedTab}
-                    onClick={() => setOverrideTab(part.id)}
-                    className={`min-h-11 shrink-0 rounded-full border px-3 text-sm ${
-                      selectedTab ? "border-ink bg-ink text-paper" : "border-line bg-card text-ink"
-                    }`}
-                  >
-                    {part.label}
-                    {item?.enabled ? " ·" : ""}
-                  </button>
-                );
-              })}
-            </div>
-            <ul className="grid gap-3">
-              {SCENE_PARTS.filter((part) => part.id === overrideTab).map((part) => {
-                const item = post.overrides.find((entry) => entry.id === part.id);
-                const on = Boolean(item?.enabled);
-                return (
-                  <li key={part.id} className="rounded-lg border border-line bg-card p-3">
-                    <button
-                      type="button"
-                      aria-pressed={on}
-                      className={`flex min-h-11 w-full items-center justify-between rounded-md px-3 text-left text-sm font-medium ${
-                        on ? "bg-ink text-paper" : "bg-paper text-ink"
-                      }`}
-                      onClick={() => void togglePart(part.id, !on)}
-                    >
-                      <span>{part.label}</span>
-                      <span>{on ? "On" : "Off"}</span>
-                    </button>
-                    {on ? (
-                      <div className="mt-3">
-                        <FieldLabel htmlFor={`over-${part.id}`}>{`Describe ${part.label.toLowerCase()}`}</FieldLabel>
-                        <TextArea
-                          id={`over-${part.id}`}
-                          value={item?.note ?? ""}
-                          maxLength={400}
-                          placeholder={`Only the ${part.uses}`}
-                          onChange={(event) => {
-                            void setOverride(postId, part.id, { note: event.target.value }).catch((err) =>
-                              setError(message(err)),
-                            );
-                          }}
-                        />
-                        <div className="mt-3 flex items-center gap-3">
-                          {item?.blobId ? (
-                            <BlobImage blobId={item.blobId} alt="" className="size-16 shrink-0 rounded-md" />
-                          ) : (
-                            <div className="flex size-16 shrink-0 items-center justify-center rounded-md bg-paper-2 text-center text-xs text-muted">
-                              No picture
-                            </div>
-                          )}
-                          <div className="flex min-w-0 flex-col gap-2">
-                            <Button
-                              variant="secondary"
-                              onClick={() => {
-                                overrideTarget.current = part.id;
-                                overrideFile.current?.click();
-                              }}
-                            >
-                              {item?.blobId ? "Replace picture" : "Add picture"}
-                            </Button>
-                            {item?.blobId ? (
-                              <Button
-                                variant="ghost"
-                                onClick={() => {
-                                  void setOverrideImage(postId, part.id, null).catch((err) => setError(message(err)));
-                                }}
-                              >
-                                Remove picture
-                              </Button>
-                            ) : null}
-                          </div>
-                        </div>
-                        <p className="mt-2 text-xs leading-relaxed text-faint">
-                          Used only for {part.uses}. Not the face, the body, the lens, or any other variable.
-                        </p>
-                        <form className="mt-3 flex flex-col gap-2" onSubmit={(event) => void onOverrideLink(part.id, event)}>
-                          <FieldLabel htmlFor={`over-link-${part.id}`}>Reference link</FieldLabel>
-                          <TextField
-                            id={`over-link-${part.id}`}
-                            name={`over-link-${part.id}`}
-                            inputMode="url"
-                            autoComplete="off"
-                            autoCapitalize="off"
-                            autoCorrect="off"
-                            placeholder="Instagram post, or a direct image link"
-                            value={overrideLinks[part.id] ?? ""}
-                            onChange={(event) =>
-                              setOverrideLinks((current) => ({ ...current, [part.id]: event.target.value }))
-                            }
-                          />
-                          <Button type="submit" variant="secondary" disabled={linkingPart !== null}>
-                            {linkingPart === part.id ? "Reading link" : "Use link"}
-                          </Button>
-                        </form>
-                        {item?.sourceUrl ? (
-                          <p className="mt-2 truncate text-xs text-faint">{item.sourceUrl}</p>
-                        ) : null}
-                        {!item?.note.trim() && !item?.blobId ? (
-                          <p className="mt-2 text-xs leading-relaxed text-faint">
-                            Add a description, a picture, or a link. Until then, this stays with the main reference.
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-
-          <section className="mb-8">
-            <h2 className="mb-3 text-lg font-medium">Shape</h2>
-            <div className="grid grid-cols-3 gap-2">
-              {ASPECTS.map((aspect) => (
-                <Button
-                  key={aspect.id}
-                  variant={post.aspect === aspect.id ? "primary" : "secondary"}
-                  aria-pressed={post.aspect === aspect.id}
-                  onClick={() => void patchPost(postId, { aspect: aspect.id })}
-                >
-                  {aspect.label}
-                </Button>
-              ))}
-            </div>
-            <Button className="mt-3" full disabled={taking} onClick={() => void takeSelected()}>
-              {taking ? progress || "Shooting" : `Shoot ${selected.length || post.references.length || ""}`.trim()}
-            </Button>
-            {taking ? (
-              <div className="mt-3">
-                <ShootProgress
-                  startedAt={post.frames.find((frame) => frame.status === "taking")?.startedAt}
-                  label={progress || "Shooting"}
-                />
-                <Button
-                  className="mt-3"
-                  full
-                  variant="secondary"
-                  onClick={() => {
-                    stopRequested.current = true;
-                    setProgress("Stopping");
-                  }}
-                >
-                  Stop
-                </Button>
-              </div>
-            ) : null}
-            <p className="mt-2 text-xs leading-relaxed text-faint">
-              Each selected frame is a new photograph of the saved person. The main reference sets the scene only, and its face is not used. You can leave while it shoots.
-            </p>
-          </section>
-        </div>
-
-        <div>
-          {error ? (
-            <p role="alert" className="mb-4 text-sm leading-relaxed text-danger">
-              {error}
-            </p>
-          ) : null}
-          {notice ? <p className="mb-4 text-sm leading-relaxed text-muted">{notice}</p> : null}
-
-          <section className="mb-8">
-            <h2 className="mb-3 text-lg font-medium">Stack</h2>
-            {stackFrames.length === 0 ? (
-              <p className="text-sm text-muted">Shoot a frame to start the stack. Every photograph from this post sits here.</p>
-            ) : (
-              <>
-                <ShootStack frames={stackFrames} index={stackIndex} onIndex={setStack} />
-                {currentFrame ? (
-                  <div className="mt-4">
-                    <FrameCard
-                      frame={currentFrame}
-                      busy={busyFrame === currentFrame.id || currentFrame.status === "taking"}
-                      hideImage
-                      onNote={(note) => void patchFrame(postId, currentFrame.id, { note })}
-                      onAspect={(aspect) => void patchFrame(postId, currentFrame.id, { aspect })}
-                      onRegenerate={() => void regenerate(currentFrame.id)}
-                      onDelete={() => void removeFrame(postId, currentFrame.id)}
-                      onMore={(count) => void moreFrom(currentFrame.id, count)}
-                      onDownload={async () => {
-                        if (!currentFrame.blobId) return;
-                        const blob = await getBlob(currentFrame.blobId);
-                        if (blob) {
-                          downloadBlob(blob, `shoot-${slugName(post.title)}-${versionName(currentFrame.version || 1)}.jpg`);
-                        }
-                      }}
-                    />
+                {taking ? (
+                  <ShootProgress startedAt={taking?.startedAt} label={progress || "Shooting"} />
+                ) : (
+                  <div className="h-1.5 overflow-hidden rounded-full bg-line">
+                    <div className="h-full rounded-full bg-ink" style={{ width: `${(100 * readyFrames.length) / frames.length}%` }} />
                   </div>
+                )}
+                {takingNow ? (
+                  <Button
+                    className="mt-3"
+                    full
+                    variant="secondary"
+                    disabled={progress === "Stopping"}
+                    onClick={() => {
+                      stopRequested.current = true;
+                      setProgress("Stopping");
+                    }}
+                  >
+                    {progress === "Stopping" ? "Stopping after this one" : "Stop"}
+                  </Button>
                 ) : null}
-                <Button
-                  className="mt-4"
-                  full
-                  disabled={!stackFrames.some((frame) => frame.status === "ready" && frame.blobId)}
-                  onClick={() => void sharePost()}
-                >
-                  Post stack to Instagram
+              </Panel>
+
+              <section>
+                <Label>Photos</Label>
+                {viewing ? (
+                  <>
+                    <div className={`relative overflow-hidden rounded-lg ${viewing.keep !== false && viewing.blobId ? "ring-[2.5px] ring-ink" : ""}`}>
+                      <FramePicture frame={viewing} label={versionName(viewing.version)} />
+                      {viewing.status === "ready" && viewing.blobId ? (
+                        <KeepButton
+                          on={viewing.keep !== false}
+                          label={versionName(viewing.version)}
+                          onToggle={() => void patchFrame(postId, viewing.id, { keep: viewing.keep === false })}
+                        />
+                      ) : null}
+                    </div>
+                    <div className="-mx-[18px] mt-2.5 flex gap-2.5 overflow-x-auto px-[18px] py-1 [scrollbar-width:none]">
+                      {frames.map((frame, index) => (
+                        <button
+                          key={frame.id}
+                          type="button"
+                          aria-label={`Show ${versionName(frame.version)}`}
+                          aria-pressed={frame.id === viewing.id}
+                          onClick={() => setStack(index)}
+                          className={`relative h-20 w-16 shrink-0 overflow-hidden rounded-md bg-paper-2 ${
+                            frame.id === viewing.id ? "ring-[2.5px] ring-ink" : ""
+                          }`}
+                        >
+                          {frame.blobId ? <BlobImage blobId={frame.blobId} alt="" className="size-full" /> : null}
+                          <span className="absolute bottom-1 left-1 rounded bg-card px-1 text-[11px] font-semibold leading-4">
+                            {frame.status === "taking" ? "…" : frame.status === "error" ? "Failed" : versionName(frame.version)}
+                          </span>
+                          {frame.status === "ready" && frame.keep !== false ? (
+                            <span className="absolute right-1 top-1 flex size-[18px] items-center justify-center rounded-full bg-ink text-card">
+                              <TickIcon size={12} />
+                            </span>
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
+              </section>
+
+              {viewing ? (
+                <FrameTools
+                  key={viewing.id}
+                  frame={viewing}
+                  busy={busyFrame === viewing.id || viewing.status === "taking"}
+                  blocked={takingNow || busyFrame !== null}
+                  onNote={(note) => void patchFrame(postId, viewing.id, { note })}
+                  onAspect={(aspect) => void patchFrame(postId, viewing.id, { aspect })}
+                  onRegenerate={() => {
+                    setStack(frames.length);
+                    void regenerate(viewing.id);
+                  }}
+                  onRemove={() => frameUndo.remove(viewing.id)}
+                  onMore={(count) => {
+                    setStack(frames.length);
+                    void moreFrom(viewing.id, count);
+                  }}
+                  onDownload={async () => {
+                    if (!viewing.blobId) return;
+                    const blob = await getBlob(viewing.blobId);
+                    if (blob) downloadBlob(blob, `studio-${slugName(post.title)}-${versionName(viewing.version || 1)}.jpg`);
+                  }}
+                />
+              ) : null}
+              <Button full disabled={!kept.length} onClick={() => go("post")}>
+                {kept.length ? "Continue to Post" : "Tick a photo to continue"}
+                {kept.length ? <ArrowIcon /> : null}
+              </Button>
+            </>
+          )}
+        </div>
+        {undoBar}
+      </>
+    );
+  }
+
+  if (step === "post") {
+    const many = kept.length > 1;
+    return (
+      <>
+        <BackButton label="Edit" onClick={() => go("edit")} />
+        <PageTitle title="Ready to share." lede="Check how your post will look, then share it." />
+        <div className="grid gap-5">
+          {messages}
+          <section>
+            <Label side={kept.length ? `${kept.length} ${many ? "photos" : "photo"}` : undefined}>Preview</Label>
+            {kept.length === 0 ? (
+              <EmptyBox title="No photos picked" body="Tick the photos you want in Edit.">
+                <Button variant="secondary" onClick={() => go("edit")}>
+                  Go to Edit
                 </Button>
-                <p className="mt-2 text-xs leading-relaxed text-faint">
-                  Swipe the stack. Post sends every finished photograph, in this order, as one Instagram carousel. Paste the caption after Instagram opens.
-                </p>
-              </>
+              </EmptyBox>
+            ) : (
+              <PostPreview frames={kept} caption={post.caption} />
             )}
           </section>
 
-          <section className="mb-8">
-            <h2 className="mb-3 text-lg font-medium">Caption</h2>
+          <section>
+            <Label id="caption-label">Caption</Label>
             <TextArea
+              aria-labelledby="caption-label"
               value={post.caption}
               onChange={(event) => void patchPost(postId, { caption: event.target.value })}
-              placeholder="Write the caption that will travel with the pictures."
+              placeholder="Write a caption for your post. Add hashtags or mention accounts."
             />
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="mt-2.5 grid grid-cols-2 gap-2.5">
               <Button variant="secondary" disabled={busyFrame === "caption"} onClick={() => void writeCaption()}>
-                {busyFrame === "caption" ? "Drafting" : "Draft caption"}
+                {busyFrame === "caption" ? "Writing" : "Write it for me"}
               </Button>
               <Button variant="secondary" onClick={() => void copyCaption()}>
                 Copy caption
@@ -1506,105 +1138,499 @@ function PostStudio({ postId }: { postId: string }) {
             </div>
           </section>
 
-          <Panel>
-            <h2 className="font-display text-2xl tracking-tight">Caption on the stack</h2>
-            <p className="mt-1 text-sm text-muted">{persona?.name || "No person yet"}</p>
-            {post.caption ? (
-              <p className="mt-4 whitespace-pre-wrap text-sm leading-relaxed">{post.caption}</p>
-            ) : (
-              <p className="mt-4 text-sm text-muted">Write a caption, then post the stack.</p>
-            )}
-            <div className="mt-4 flex flex-col gap-2">
-              <Button
-                disabled={!stackFrames.some((frame) => frame.status === "ready" && frame.blobId)}
-                onClick={() => void sharePost()}
-              >
-                Post stack to Instagram
-              </Button>
-              <Button
-                variant="secondary"
-                disabled={!stackFrames.some((frame) => frame.status === "ready" && frame.blobId)}
-                onClick={() => void downloadReady()}
-              >
-                Download stack
-              </Button>
-            </div>
-            <p className="mt-3 text-xs leading-relaxed text-faint">
-              Instagram has to open on this phone. Shoot can’t publish into the account by itself. The caption is copied so you can paste it.
+          <section>
+            <Button full disabled={!kept.length} onClick={() => void sharePost()}>
+              Share to Instagram
+            </Button>
+            <p className="mt-2 px-1 text-[13px] leading-[18px] text-muted">
+              This opens your phone’s share sheet and copies the caption. You finish the post in Instagram.
             </p>
-          </Panel>
+          </section>
 
-          <div className="mt-8">
-            {confirmDelete ? (
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  variant="danger"
-                  onClick={() => {
-                    void removePost(postId).then(() => navigate({ to: "/posts" }));
-                  }}
-                >
-                  Confirm delete
-                </Button>
-                <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
-                  Keep
-                </Button>
-              </div>
-            ) : (
-              <Button variant="danger" onClick={() => setConfirmDelete(true)}>
-                Delete post
-              </Button>
-            )}
+          <section>
+            <Label>Or keep a copy</Label>
+            <Button full variant="secondary" disabled={!kept.length} onClick={() => void downloadReady()}>
+              Download {many ? `${kept.length} photos` : "photo"}
+            </Button>
+          </section>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <Button variant="secondary" onClick={() => void saveForLater(true)}>
+              Save and close
+            </Button>
+            <Button variant="danger" onClick={() => setConfirmDelete(true)}>
+              Delete shoot
+            </Button>
           </div>
         </div>
+        {confirmDelete ? (
+          <ConfirmBox
+            title="Delete this shoot?"
+            body="This removes its references, its photos and its caption from this phone. The photos also leave your Gallery. You can’t undo this."
+            onKeep={() => setConfirmDelete(false)}
+            onConfirm={() => void removePost(postId).then(() => navigate({ to: "/posts" }))}
+          />
+        ) : null}
+        {undoBar}
+      </>
+    );
+  }
+
+  const partName = (id: string) => (id === "costume" ? "costume" : (SCENE_PARTS.find((part) => part.id === id)?.label ?? id).toLowerCase());
+  const live = (id: ScenePartId) => liveOverrides(post.overrides).some((item) => item.id === id);
+  const costumesOn = (post.costumes ?? []).some((item) => personaIds.includes(item.personaId) && item.enabled && (item.note.trim() || item.blobId));
+  const creativeStatus = [
+    costumesOn ? "Costume" : "",
+    ...(["pose", "expression", "environment"] as const).map((id) => (live(id) ? (SCENE_PARTS.find((part) => part.id === id)?.label ?? "") : "")),
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const lookStatus = [
+    post.realistic ? "Realistic look" : "",
+    post.amateur ? "Amateur photography" : "",
+    post.bio ? "Biorealism" : "",
+    post.photo ? "Photo realism" : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const lightStatus =
+    post.light === "studio"
+      ? `Studio, ${post.lightRatio}`
+      : post.light === "ambient"
+        ? "Only the light in the place"
+        : post.light === "natural-soft"
+          ? "Natural, soft"
+          : post.light === "natural-hard"
+            ? "Natural, hard"
+            : "";
+  const cameraStatus = [live("camera") ? "Angle" : "", live("framing") ? "Framing" : ""].filter(Boolean).join(", ");
+
+  const partEditor = (id: ScenePartId) => {
+    const part = SCENE_PARTS.find((entry) => entry.id === id);
+    const item = post.overrides.find((entry) => entry.id === id);
+    if (!part) return null;
+    return (
+      <OverrideCard
+        key={id}
+        id={id}
+        label={part.label}
+        enabled={Boolean(item?.enabled)}
+        note={item?.note ?? ""}
+        blobId={item?.blobId ?? null}
+        link={overrideLinks[id] ?? ""}
+        linking={linkingPart === id}
+        onToggle={(enabled) => void togglePart(id, enabled)}
+        onNote={(note) => void setOverride(postId, id, { note, enabled: note.trim() || item?.blobId ? true : false }).catch((err) => setError(message(err)))}
+        onFiles={(files) => void onOverrideFile(id, files)}
+        onRemove={() => void setOverrideImage(postId, id, null).catch((err) => setError(message(err)))}
+        onLinkChange={(value) => setOverrideLinks((current) => ({ ...current, [id]: value }))}
+        onLink={(event) => void onOverrideLink(id, event)}
+      />
+    );
+  };
+
+  const limitNote = pictured >= MAX_OVERRIDE_IMAGES ? (
+    <p className="mt-3 text-[13px] leading-[18px] text-muted">
+      {MAX_OVERRIDE_IMAGES} pictures is the most one shoot can take here. You can still describe the rest in words.
+    </p>
+  ) : null;
+
+  return (
+    <>
+      <PageTitle title="Prepare your shoot." lede="Define who is in the frame and what guides the result." />
+      <div className="grid gap-5">
+        <div className="flex items-center gap-2.5">
+          <TextField
+            aria-label="Shoot name"
+            value={post.title}
+            maxLength={80}
+            onFocus={(event) => event.target.select()}
+            onChange={(event) => void patchPost(postId, { title: event.target.value })}
+          />
+          <Button
+            variant="secondary"
+            className="shrink-0"
+            onClick={() =>
+              void createPost().then((id) => navigate({ to: "/posts/$postId", params: { postId: id }, search: { step: "shoot" } }))
+            }
+          >
+            New shoot
+          </Button>
+        </div>
+
+        <section>
+          <Label>01 Create</Label>
+          <div className="grid grid-cols-2 gap-2">
+            <Choice on onClick={() => undefined}>
+              Image
+            </Choice>
+            <Choice on={false} onClick={() => void navigate({ to: "/video" })}>
+              Video
+            </Choice>
+          </div>
+        </section>
+
+        <section>
+          <Label side={personaIds.length > 1 ? "2 selected" : undefined}>02 Select model(s)</Label>
+          <ul className="grid grid-cols-3 gap-2.5">
+            {personas.map((item) => {
+              const on = personaIds.includes(item.id);
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => {
+                      const next = on
+                        ? personaIds.filter((id) => id !== item.id)
+                        : personaIds.length >= MAX_PERSONAS
+                          ? [personaIds[0] ?? item.id, item.id]
+                          : [...personaIds, item.id];
+                      void patchPost(postId, { personaIds: next, personaId: next[0] ?? null });
+                    }}
+                    className={`relative block w-full overflow-hidden rounded-lg border bg-card text-left ${
+                      on ? "border-ink ring-[1.5px] ring-ink" : "border-line"
+                    }`}
+                  >
+                    <BlobImage blobId={coverBlobId(item)} alt="" className="aspect-square w-full" />
+                    {on ? (
+                      <span className="absolute right-2 top-2 flex size-6 items-center justify-center rounded-full bg-ink text-card">
+                        <TickIcon />
+                      </span>
+                    ) : null}
+                    <span className="block px-2.5 py-2">
+                      <span className="block truncate text-sm font-semibold">{item.name}</span>
+                      <span className="block truncate text-xs text-muted">{personStatus(item)}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+            <li>
+              <Link
+                to="/people"
+                className="flex h-full min-h-28 w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-[#b8b8b8] text-sm font-semibold hover:bg-paper-2"
+              >
+                <PlusIcon />
+                Add model
+              </Link>
+            </li>
+          </ul>
+          {pickedPeople.map((person) =>
+            !photosOf(person, "face").length || !photosOf(person, "body").length ? (
+              <p key={person.id} className="mt-2 px-1 text-[13px] leading-[18px] text-muted">
+                {person.name} needs {photosOf(person, "face").length ? "a body photo" : "face photos"} before this shoot.{" "}
+                <Link
+                  to="/people/$personaId"
+                  params={{ personaId: person.id }}
+                  search={{ item: photosOf(person, "face").length ? "body" : "face" }}
+                  className="font-semibold text-ink underline underline-offset-2"
+                >
+                  Add {photosOf(person, "face").length ? "one" : "them"}
+                </Link>
+              </p>
+            ) : null,
+          )}
+          {pickedPeople.length > 1 ? (
+            <div className="mt-4">
+              <h3 className="mb-2 px-1 text-sm font-semibold">How they relate</h3>
+              <div className="flex flex-wrap gap-2">
+                {INTERACTIONS.map((item) => (
+                  <Choice
+                    key={item.id}
+                    on={(post.interaction || "reference") === item.id}
+                    onClick={() => void patchPost(postId, { interaction: item.id })}
+                  >
+                    {item.label}
+                  </Choice>
+                ))}
+                {(post.interactionTags ?? []).map((tag) => (
+                  <Choice key={tag} on={post.interaction === tag} onClick={() => void patchPost(postId, { interaction: tag })}>
+                    {tag}
+                  </Choice>
+                ))}
+              </div>
+              <Button
+                variant="ghost"
+                className="mt-1 px-1"
+                disabled={readingPair || references.length === 0}
+                onClick={() => void suggestPair()}
+              >
+                {readingPair ? "Reading the reference" : "Suggest from the reference"}
+              </Button>
+            </div>
+          ) : null}
+        </section>
+
+        <section>
+          <Label side={references.length ? `${references.length} ${references.length === 1 ? "image" : "images"}` : undefined}>
+            03 Main reference
+          </Label>
+          {references.length ? (
+            <>
+              <ul className={`grid gap-2 ${references.length === 1 ? "grid-cols-[200px]" : references.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
+                {references.map((reference, index) => (
+                  <li key={reference.id} className={`relative rounded-lg ${reference.selected ? "ring-[2.5px] ring-ink" : ""}`}>
+                    <button
+                      type="button"
+                      aria-label={`View reference ${index + 1} large`}
+                      className="block w-full"
+                      onClick={() => setPreview(index)}
+                    >
+                      <BlobImage
+                        blobId={reference.blobId}
+                        alt=""
+                        className={`aspect-[4/5] w-full rounded-lg ${reference.selected ? "" : "opacity-50"}`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Use reference ${index + 1}`}
+                      aria-pressed={reference.selected}
+                      className="absolute left-0 top-0 flex size-11 items-center justify-center"
+                      onClick={() => void toggleReference(postId, reference.id)}
+                    >
+                      <span
+                        className={`flex size-6 items-center justify-center rounded-full border-[1.5px] border-ink ${
+                          reference.selected ? "bg-ink text-card" : "bg-card text-transparent"
+                        }`}
+                      >
+                        <TickIcon />
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove reference ${index + 1}`}
+                      className="absolute right-0 top-0 flex size-11 items-center justify-center"
+                      onClick={() => referenceUndo.remove(reference.id)}
+                    >
+                      <span className="flex size-6 items-center justify-center rounded-full bg-ink text-card">
+                        <CrossIcon size={14} />
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-1 flex items-center justify-between">
+                <Button variant="ghost" className="px-1" onClick={() => setAdding(true)}>
+                  <PlusIcon />
+                  Add more images
+                </Button>
+                {references.length > 1 ? (
+                  <Button
+                    variant="ghost"
+                    className="px-1"
+                    onClick={() => void setAllReferences(postId, !references.every((item) => item.selected))}
+                  >
+                    {references.every((item) => item.selected) ? "Clear all" : "Select all"}
+                  </Button>
+                ) : null}
+              </div>
+            </>
+          ) : (
+            <>
+              {linkField}
+              <p className="mt-2 px-1 text-[13px] leading-[18px] text-muted">
+                The place, clothes, pose and light come from this picture. The face and body always come from your model.
+              </p>
+            </>
+          )}
+        </section>
+
+        <section>
+          <Label>04 Picture shape</Label>
+          <div className="grid grid-cols-3 gap-2">
+            {ASPECTS.map((aspect) => (
+              <button
+                key={aspect.id}
+                type="button"
+                aria-label={`${aspect.label}, ${aspect.id}`}
+                aria-pressed={post.aspect === aspect.id}
+                onClick={() => void patchPost(postId, { aspect: aspect.id })}
+                className={`flex h-[72px] flex-col items-center justify-end gap-1.5 rounded-lg border bg-card pb-2 text-sm font-semibold ${
+                  post.aspect === aspect.id ? "border-ink ring-[1.5px] ring-ink" : "border-line"
+                }`}
+              >
+                <span
+                  className="block rounded-[3px] border-[1.5px] border-ink"
+                  style={aspect.id === "1:1" ? { width: 25, height: 25 } : aspect.id === "3:4" ? { width: 22, height: 29 } : { width: 17, height: 30 }}
+                />
+                {aspect.id}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section>
+          <Label>Optional</Label>
+          <p className="-mt-1 mb-2 px-1 text-[13px] leading-[18px] text-muted">Leave these alone and the shoot follows your reference.</p>
+          <div className="overflow-hidden rounded-lg border border-line bg-card">
+            <Fold title="Creative overrides" status={creativeStatus}>
+              <div className="mb-3 grid grid-cols-2 gap-1.5">
+                {CREATIVE.map((id) => (
+                  <Choice key={id} on={creativeTab === id} onClick={() => setCreativeTab(id)} className="px-1">
+                    <span className="capitalize">{partName(id)}</span>
+                    {(id === "costume" ? costumesOn : live(id)) ? <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-current" /> : null}
+                  </Choice>
+                ))}
+              </div>
+              {creativeTab === "costume" ? (
+                pickedPeople.length === 0 ? (
+                  <p className="text-sm text-muted">Select a model first. Each model has their own costume.</p>
+                ) : (
+                  <div className="grid gap-5">
+                    {pickedPeople.map((person) => {
+                      const item = (post.costumes ?? []).find((entry) => entry.personaId === person.id) ?? emptyCostume(person.id);
+                      const key = `costume:${person.id}`;
+                      return (
+                        <OverrideCard
+                          key={key}
+                          id={key}
+                          label={`${person.name}’s costume`}
+                          enabled={item.enabled}
+                          note={item.note}
+                          blobId={item.blobId}
+                          link={overrideLinks[key] ?? ""}
+                          linking={linkingPart === key}
+                          onToggle={(enabled) => void toggleCostume(person.id, enabled)}
+                          onNote={(note) =>
+                            void setCostume(postId, person.id, { note, enabled: note.trim() || item.blobId ? true : false }).catch((err) =>
+                              setError(message(err)),
+                            )
+                          }
+                          onFiles={(files) => void onOverrideFile(key, files)}
+                          onRemove={() => void setCostumeImage(postId, person.id, null).catch((err) => setError(message(err)))}
+                          onLinkChange={(value) => setOverrideLinks((current) => ({ ...current, [key]: value }))}
+                          onLink={(event) => void onOverrideLink(key, event)}
+                        />
+                      );
+                    })}
+                  </div>
+                )
+              ) : (
+                partEditor(creativeTab)
+              )}
+              {limitNote}
+            </Fold>
+            <Fold title="Look" status={lookStatus}>
+              <Switch
+                label="Realistic look"
+                note="Keeps pores and uneven features."
+                on={post.realistic}
+                onToggle={() => void patchPost(postId, { realistic: !post.realistic })}
+              />
+              <Switch
+                label="Amateur photography"
+                note="A phone snapshot at night, with flash and grain."
+                on={post.amateur}
+                onToggle={() => void patchPost(postId, { amateur: !post.amateur })}
+              />
+              <Switch
+                label="Biorealism"
+                note="Keeps the face anatomically natural."
+                on={post.bio}
+                onToggle={() => void patchPost(postId, { bio: !post.bio })}
+              />
+              <Switch
+                label="Photo realism"
+                note="Matches the person to the light and lens of the place."
+                on={post.photo}
+                onToggle={() => void patchPost(postId, { photo: !post.photo })}
+              />
+            </Fold>
+            <Fold title="Lighting" status={lightStatus}>
+              <LightPreview
+                blobId={(references.find((item) => item.selected) ?? references[0])?.blobId ?? null}
+                light={post.light}
+                ratio={post.lightRatio}
+                onPick={(light) => void patchPost(postId, { light })}
+                onRatio={(lightRatio) => void patchPost(postId, { light: "studio", lightRatio })}
+              />
+            </Fold>
+            <Fold title="Camera" status={cameraStatus}>
+              <div className="grid gap-5">
+                {partEditor("camera")}
+                {partEditor("framing")}
+              </div>
+              {limitNote}
+            </Fold>
+          </div>
+        </section>
       </div>
+
+      <div className="sticky bottom-[calc(72px+env(safe-area-inset-bottom))] z-10 -mx-[18px] -mb-8 mt-6 grid gap-2 border-t border-line bg-card px-[18px] py-3 md:bottom-0 md:mb-0">
+        {messages}
+        {takingNow ? (
+          <Button full onClick={() => go("edit")}>
+            {progress || "Shooting"}. See it in Edit
+          </Button>
+        ) : (
+          <Button full disabled={!references.length || !personaIds.length} onClick={() => void takeSelected()}>
+            {!personaIds.length
+              ? "Select a model"
+              : !references.length
+                ? "Add a reference"
+                : `Shoot ${chosenCount} ${chosenCount === 1 ? "image" : "images"}`}
+            {references.length && personaIds.length ? <ArrowIcon /> : null}
+          </Button>
+        )}
+      </div>
+
+      {adding ? (
+        <Sheet title="Add more images" onClose={() => setAdding(false)}>
+          {linkField}
+        </Sheet>
+      ) : null}
+      {preview !== null && references[preview] ? (
+        <Lightbox
+          blobIds={references.map((item) => item.blobId)}
+          index={preview}
+          label="Reference"
+          onIndex={setPreview}
+          onClose={() => setPreview(null)}
+        >
+          <button type="button" className={lightboxButton} onClick={() => void toggleReference(postId, references[preview].id)}>
+            {references[preview].selected ? "Leave out" : "Use this one"}
+          </button>
+          <button
+            type="button"
+            className={lightboxButton}
+            onClick={() => {
+              referenceUndo.remove(references[preview].id);
+              setPreview(null);
+            }}
+          >
+            Remove
+          </button>
+        </Lightbox>
+      ) : null}
+      {undoBar}
     </>
   );
 }
 
-function ReferenceStack({
-  references,
-  onToggle,
-  onRemove,
-}: {
-  references: { id: string; blobId: string; selected: boolean }[];
-  onToggle: (id: string) => void;
-  onRemove: (id: string) => void;
-}) {
-  if (!references.length) return null;
-
+function EmptyBox({ title, body, children }: { title: string; body: string; children?: React.ReactNode }) {
   return (
-    <ul className="grid grid-cols-3 gap-2">
-      {references.map((reference, slide) => (
-        <li key={reference.id}>
-          <button
-            type="button"
-            aria-pressed={reference.selected}
-            className={`block w-full rounded-md ${reference.selected ? "ring-2 ring-ink" : "opacity-70"}`}
-            onClick={() => onToggle(reference.id)}
-          >
-            <BlobImage blobId={reference.blobId} alt={`Reference ${slide + 1}`} className="aspect-[3/4] w-full rounded-sm object-cover" />
-          </button>
-          <button type="button" className="mt-1 text-xs text-muted" onClick={() => onRemove(reference.id)}>
-            Remove
-          </button>
-        </li>
-      ))}
-    </ul>
+    <div className="flex flex-col items-center gap-1 rounded-lg border border-dashed border-[#b8b8b8] px-5 py-8 text-center">
+      <p className="text-base font-semibold">{title}</p>
+      <p className="mb-3 text-[13px] leading-[18px] text-muted">{body}</p>
+      {children}
+    </div>
   );
 }
 
-function LookSwitch({ label, on, onToggle }: { label: string; on: boolean; onToggle: () => void }) {
+function KeepButton({ on, label, onToggle }: { on: boolean; label: string; onToggle: () => void }) {
   return (
     <button
       type="button"
+      aria-label={`Use ${label} in the post`}
       aria-pressed={on}
-      className={`flex min-h-11 w-full items-center justify-between rounded-md border border-line px-3 text-left text-sm font-medium ${
-        on ? "bg-ink text-paper" : "bg-card text-ink"
-      }`}
       onClick={onToggle}
+      className="absolute right-1 top-1 flex size-11 items-center justify-center"
     >
-      <span>{label}</span>
-      <span>{on ? "On" : "Off"}</span>
+      <span className={`flex size-7 items-center justify-center rounded-full border-[1.5px] border-ink ${on ? "bg-ink text-card" : "bg-card text-transparent"}`}>
+        <TickIcon size={18} />
+      </span>
     </button>
   );
 }
@@ -1621,7 +1647,7 @@ function ShootProgress({ startedAt, label }: { startedAt?: number; label: string
   const value = Math.min(96, Math.round(4 + steady * 82 + creep * 10));
   return (
     <div>
-      <div className="mb-2 flex items-center justify-between gap-3 text-sm text-muted">
+      <div className="mb-2 flex items-center justify-between gap-3 text-[13px] text-muted">
         <span>{label}</span>
         <span className="tabular-nums">{value}%</span>
       </div>
@@ -1639,216 +1665,149 @@ function ShootProgress({ startedAt, label }: { startedAt?: number; label: string
   );
 }
 
-function ShootStack({
-  frames,
-  index,
-  onIndex,
-}: {
-  frames: Frame[];
-  index: number;
-  onIndex: (index: number) => void;
-}) {
-  const scroller = useRef<HTMLDivElement>(null);
-  const fromScroll = useRef(false);
-
-  useEffect(() => {
-    if (fromScroll.current) {
-      fromScroll.current = false;
-      return;
-    }
-    const el = scroller.current;
-    if (!el) return;
-    const left = index * el.clientWidth;
-    if (Math.abs(el.scrollLeft - left) < 4) return;
-    el.scrollTo({ left, behavior: "smooth" });
-  }, [index, frames.length]);
-
-  return (
-    <div>
-      <div
-        ref={scroller}
-        className="flex snap-x snap-mandatory overflow-x-auto rounded-lg border border-line bg-paper [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          const width = el.clientWidth || 1;
-          const next = Math.max(0, Math.min(frames.length - 1, Math.round(el.scrollLeft / width)));
-          if (next !== index) {
-            fromScroll.current = true;
-            onIndex(next);
-          }
-        }}
-      >
-        {frames.map((frame, slide) => (
-          <div key={frame.id} className="w-full shrink-0 snap-center">
-            {frame.status === "taking" ? (
-              <div className={`flex ${frameAspect(frame.aspect)} items-center justify-center bg-paper-2 px-6`}>
-                <div className="w-full max-w-xs">
-                  <ShootProgress startedAt={frame.startedAt ?? frame.createdAt} label="Shooting" />
-                </div>
-              </div>
-            ) : frame.blobId ? (
-              <BlobImage
-                blobId={frame.blobId}
-                alt={`Photograph ${slide + 1} of ${frames.length}`}
-                className={`${frameAspect(frame.aspect)} w-full`}
-              />
-            ) : (
-              <div
-                className={`flex ${frameAspect(frame.aspect)} items-center justify-center bg-paper-2 px-4 text-center text-sm leading-relaxed text-danger`}
-              >
-                {frame.error || "This photograph didn’t come back."}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex items-center justify-between gap-2">
-        <Button variant="secondary" disabled={index <= 0} onClick={() => onIndex(index - 1)}>
-          Previous
-        </Button>
-        <p className="text-sm tabular-nums text-muted">
-          {index + 1} / {frames.length}
-        </p>
-        <Button variant="secondary" disabled={index >= frames.length - 1} onClick={() => onIndex(index + 1)}>
-          Next
-        </Button>
-      </div>
-      {frames.length > 1 ? (
-        <div className="mt-1 flex items-center justify-center">
-          {frames.map((frame, slide) => (
-            <button
-              key={frame.id}
-              type="button"
-              aria-label={`Photograph ${slide + 1}`}
-              aria-current={slide === index}
-              className="flex h-11 w-6 items-center justify-center"
-              onClick={() => onIndex(slide)}
-            >
-              <span className={`h-2 w-2 rounded-full ${slide === index ? "bg-ink" : "bg-line"}`} />
-            </button>
-          ))}
+function FramePicture({ frame, label }: { frame: Frame; label: string }) {
+  if (frame.status === "taking") {
+    return (
+      <div className={`flex ${frameAspect(frame.aspect)} max-h-[70vh] w-full items-center justify-center bg-paper-2 px-6`}>
+        <div className="w-full max-w-xs">
+          <ShootProgress startedAt={frame.startedAt ?? frame.createdAt} label="Shooting" />
         </div>
-      ) : null}
+      </div>
+    );
+  }
+  if (frame.blobId) return <BlobImage blobId={frame.blobId} alt={`Photo ${label}`} className={`${frameAspect(frame.aspect)} w-full`} />;
+  return (
+    <div className="flex min-h-64 w-full items-center justify-center bg-paper-2 px-6 text-center text-sm font-semibold leading-5 text-danger">
+      {frame.error || "This photo didn’t come back."}
     </div>
   );
 }
 
-function FrameCard({
+function PostPreview({ frames, caption }: { frames: Frame[]; caption: string }) {
+  const [at, setAt] = useState(0);
+  const index = Math.min(at, frames.length - 1);
+  const frame = frames[index];
+  if (!frame) return null;
+  const arrow = "absolute top-1/2 -mt-[22px] flex size-11 items-center justify-center";
+  const face = "flex size-8 items-center justify-center rounded-full bg-card text-ink";
+  return (
+    <div className="overflow-hidden rounded-lg border border-line bg-card">
+      <div className="flex h-14 items-center gap-2.5 px-3.5">
+        <span aria-hidden="true" className="size-8 rounded-full bg-line" />
+        <span className="text-sm font-semibold">Your handle</span>
+      </div>
+      <div className="relative bg-ink">
+        <FramePicture frame={frame} label={versionName(frame.version)} />
+        {frames.length > 1 ? (
+          <span className="absolute right-3 top-3 rounded-full bg-ink px-2.5 py-1 text-xs font-semibold text-card">
+            {index + 1}/{frames.length}
+          </span>
+        ) : null}
+        {index > 0 ? (
+          <button type="button" aria-label="Previous photo" className={`${arrow} left-1`} onClick={() => setAt(index - 1)}>
+            <span className={face}>
+              <BackIcon size={18} />
+            </span>
+          </button>
+        ) : null}
+        {index < frames.length - 1 ? (
+          <button type="button" aria-label="Next photo" className={`${arrow} right-1`} onClick={() => setAt(index + 1)}>
+            <span className={face}>
+              <NextIcon size={18} />
+            </span>
+          </button>
+        ) : null}
+      </div>
+      <p className="whitespace-pre-wrap px-3.5 py-3 text-sm leading-5">
+        <b className="font-semibold">Your handle</b>{" "}
+        <span className={caption.trim() ? "" : "text-muted"}>{caption.trim() || "Your caption will show here."}</span>
+      </p>
+    </div>
+  );
+}
+
+function FrameTools({
   frame,
   busy,
+  blocked,
   onNote,
   onAspect,
   onRegenerate,
-  onDelete,
+  onRemove,
   onDownload,
   onMore,
-  hideImage = false,
 }: {
   frame: Frame;
   busy: boolean;
+  blocked: boolean;
   onNote: (note: string) => void;
   onAspect: (aspect: AspectId) => void;
   onRegenerate: () => void;
-  onDelete: () => void;
+  onRemove: () => void;
   onDownload: () => void;
   onMore: (count: number) => void;
-  hideImage?: boolean;
 }) {
-  const [confirm, setConfirm] = useState(false);
-  const [more, setMore] = useState("3");
+  const [count, setCount] = useState(3);
+  const ready = frame.status === "ready" && Boolean(frame.blobId);
+  const stepper = "flex size-11 items-center justify-center disabled:text-[#b8b8b8]";
+  // Photos added with More from this scene carry their own instruction. It is not the person’s edit.
+  const auto = frame.note.startsWith("Another photograph from this same photoshoot");
   return (
-    <div className="rounded-xl border border-line bg-card p-3">
-      {hideImage ? null : frame.status === "taking" ? (
-        <div className={`flex ${frameAspect(frame.aspect)} items-center justify-center rounded-lg bg-paper-2 px-6`}>
-          <div className="w-full max-w-xs">
-            <ShootProgress startedAt={frame.startedAt ?? frame.createdAt} label="Shooting" />
+    <>
+      {ready ? (
+        <Panel>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold leading-5">More from this scene</h2>
+              <p className="text-[13px] leading-[18px] text-muted">New poses and angles, minutes apart</p>
+            </div>
+            <div className="flex items-center rounded-md border border-[#b8b8b8]">
+              <button type="button" aria-label="Fewer" className={stepper} disabled={count <= 1} onClick={() => setCount(count - 1)}>
+                <MinusIcon />
+              </button>
+              <span aria-live="polite" className="w-5 text-center text-base font-semibold tabular-nums">
+                {count}
+              </span>
+              <button type="button" aria-label="More" className={stepper} disabled={count >= 6} onClick={() => setCount(count + 1)}>
+                <PlusIcon />
+              </button>
+            </div>
           </div>
-        </div>
-      ) : frame.blobId ? (
-        <BlobImage blobId={frame.blobId} alt="Shoot" className={`${frameAspect(frame.aspect)} w-full rounded-lg`} />
-      ) : (
-        <div
-          className={`flex ${frameAspect(frame.aspect)} items-center justify-center rounded-lg bg-paper-2 px-4 text-center text-sm leading-relaxed text-danger`}
-        >
-          {frame.error || "This shoot didn’t come back."}
-        </div>
-      )}
-      {frame.status === "error" && frame.blobId ? <p className="mt-2 text-sm text-danger">{frame.error}</p> : null}
-      <div className="mt-3 grid grid-cols-3 gap-2">
-        {ASPECTS.map((aspect) => (
-          <Button
-            key={aspect.id}
-            variant={frame.aspect === aspect.id ? "primary" : "secondary"}
-            className="px-2"
-            onClick={() => onAspect(aspect.id)}
-          >
-            {aspect.label}
+          <Button className="mt-3" full variant="secondary" disabled={blocked} onClick={() => onMore(count)}>
+            Add {count} {count === 1 ? "photo" : "photos"}
           </Button>
-        ))}
-      </div>
-      <label className="mt-3 block text-sm font-medium" htmlFor={`note-${frame.id}`}>
-        Edit note
-      </label>
-      <TextField
-        id={`note-${frame.id}`}
-        className="mt-2"
-        value={frame.note}
-        placeholder="A small change that doesn’t switch a whole part"
-        maxLength={400}
-        onChange={(event) => onNote(event.target.value)}
-      />
-      {frame.blobId && frame.status === "ready" ? (
-        <form
-          className="mt-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const count = Number(more);
-            if (!Number.isFinite(count) || count < 1) return;
-            onMore(count);
-          }}
-        >
-          <FieldLabel htmlFor={`more-${frame.id}`} hint="1 to 6">
-            More from this photoshoot
-          </FieldLabel>
-          <div className="flex gap-2">
-            <TextField
-              id={`more-${frame.id}`}
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={6}
-              value={more}
-              onChange={(event) => setMore(event.target.value)}
-            />
-            <Button type="submit" variant="secondary" disabled={busy} className="shrink-0">
-              Add
-            </Button>
-          </div>
-          <p className="mt-2 text-xs leading-relaxed text-faint">
-            Same person, outfit, place, and light. New poses, expressions, and angles, minutes apart.
-          </p>
-        </form>
+        </Panel>
       ) : null}
-      <div className="mt-3 flex flex-wrap gap-2">
-        <Button variant="secondary" disabled={busy} onClick={onRegenerate}>
-          {busy ? "Shooting" : frame.note.trim() ? "Shoot this change" : "Shoot again"}
+      <section>
+        <Label>Change this photo</Label>
+        <TextArea
+          aria-label="Describe a change"
+          className="min-h-20"
+          value={auto ? "" : frame.note}
+          placeholder="Describe a small change, such as a softer smile"
+          maxLength={400}
+          disabled={busy}
+          onChange={(event) => onNote(event.target.value)}
+        />
+        <div className="mt-2 grid grid-cols-3 gap-2">
+          {ASPECTS.map((aspect) => (
+            <Choice key={aspect.id} on={frame.aspect === aspect.id} onClick={() => onAspect(aspect.id)}>
+              {aspect.id}
+            </Choice>
+          ))}
+        </div>
+        <Button className="mt-2.5" full variant="secondary" disabled={busy || blocked} onClick={onRegenerate}>
+          {busy ? "Shooting" : frame.note.trim() && !auto ? "Shoot this change" : "Shoot again"}
         </Button>
-        {frame.blobId ? (
-          <Button variant="secondary" onClick={onDownload}>
+        <div className="mt-1 flex justify-between">
+          <Button variant="ghost" className="px-1" disabled={!ready} onClick={onDownload}>
             Download
           </Button>
-        ) : null}
-        {confirm ? (
-          <Button variant="danger" onClick={onDelete}>
-            Confirm delete
+          <Button variant="danger" className="px-1" disabled={busy} onClick={onRemove}>
+            Remove photo
           </Button>
-        ) : (
-          <Button variant="ghost" onClick={() => setConfirm(true)}>
-            Delete this photo
-          </Button>
-        )}
-      </div>
-    </div>
+        </div>
+      </section>
+    </>
   );
 }
-

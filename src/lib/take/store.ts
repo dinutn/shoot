@@ -348,7 +348,7 @@ export const useStudio = create<Studio>((set, get) => ({
       const now = Date.now();
       const post: Post = {
         id: crypto.randomUUID(),
-        title: "New post",
+        title: "New shoot",
         createdAt: now,
         updatedAt: now,
         instagramUrl: "",
@@ -381,7 +381,7 @@ export const useStudio = create<Studio>((set, get) => ({
       const current = get().posts.find((post) => post.id === id);
       if (!current) return;
       const next: Post = { ...current, ...patch, id: current.id, createdAt: current.createdAt, updatedAt: Date.now() };
-      if (typeof next.title === "string") next.title = next.title.trim().slice(0, 80) || "New post";
+      if (typeof next.title === "string") next.title = next.title.trim().slice(0, 80) || "New shoot";
       await db.putPost(next);
       set({ posts: sortByRecent(get().posts.map((post) => (post.id === id ? next : post))) });
     }),

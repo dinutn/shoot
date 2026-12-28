@@ -315,6 +315,8 @@ export type Frame = {
   version: number;
   jobId?: string;
   fromFrameId?: string;
+  /** False leaves this photograph out of the post. Missing means it goes in. */
+  keep?: boolean;
 };
 
 export const SCENE_PARTS = [
@@ -617,11 +619,11 @@ export function matchReport(persona: Persona): MatchReport {
     faceTips.push(...saved.faceTips);
     bodyTips.push(...saved.bodyTips);
   } else if (!persona.analysis) {
-    faceTips.push("Read features once the photos are in.");
+    faceTips.push("Press Check photos for tips on these exact photos.");
   } else if (stale) {
-    faceTips.push("Read again. New photos are not in the score yet.");
+    faceTips.push("Check the photos again. The new ones are not in the score yet.");
   } else {
-    faceTips.push("Read again to score how clear these photos are.");
+    faceTips.push("Check the photos again to score how clear they are.");
   }
 
   const faceScore = clampScore(face);

@@ -1,22 +1,37 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { formatDistanceToNow } from "date-fns";
 import { useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
-import { PageTitle } from "@/components/take/shell";
+import { ArrowIcon, PlusIcon } from "@/components/take/icons";
+import { Sheet } from "@/components/take/parts";
+import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextField } from "@/components/ui/field";
 import { useStudio } from "@/lib/take/store";
-import { coverBlobId, matchReport } from "@/lib/take/types";
+import { coverBlobId, matchReport, photosOf, type Persona } from "@/lib/take/types";
 
 export const Route = createFileRoute("/people/")({
   component: PeoplePage,
 });
+
+function summary(persona: Persona): string {
+  const faces = photosOf(persona, "face").length;
+  const bodies = photosOf(persona, "body").length;
+  if (!faces && !bodies) return "No photos yet";
+  return [
+    `${faces} face`,
+    `${bodies} body`,
+    persona.voices.length ? "Voice" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 function PeoplePage() {
   const navigate = useNavigate();
   const ready = useStudio((state) => state.ready);
   const personas = useStudio((state) => state.personas);
   const createPersona = useStudio((state) => state.createPersona);
+  const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -39,77 +54,89 @@ function PeoplePage() {
 
   return (
     <>
-      <PageTitle
-        kicker="People"
-        title="Personas"
-        lede="Name someone, then add face photos and body photos from the camera, your library, or a link. Saved on this phone."
-      />
-      <form
-        className="mb-8 max-w-xl"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const field = event.currentTarget.elements.namedItem("person-name");
-          const typed = field instanceof HTMLInputElement ? field.value : name;
-          void start(typed);
-        }}
-      >
-        <FieldLabel htmlFor="person-name">New person</FieldLabel>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <TextField
-            id="person-name"
-            name="person-name"
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value);
-              if (error) setError("");
-            }}
-            placeholder="Name"
-            maxLength={40}
-            autoComplete="off"
-          />
-          <Button type="submit" disabled={busy}>
-            {busy ? "Starting" : "Start"}
-          </Button>
-        </div>
-        {error ? (
-          <p role="alert" className="mt-2 text-sm text-danger">
-            {error}
-          </p>
-        ) : null}
-      </form>
-      {!ready ? <p className="text-sm text-muted">Opening your desk…</p> : null}
+      <PageTitle title="People, made reusable." lede="Save someone once, then use them in any shoot." />
+      <div className="mb-5 flex justify-end">
+        <Button onClick={() => setAdding(true)}>
+          <PlusIcon />
+          Add model
+        </Button>
+      </div>
+      <Label>{ready ? `Your models · ${personas.length}` : "Your models"}</Label>
+      {!ready ? <p className="px-1 text-sm text-muted">Opening…</p> : null}
       {ready && personas.length === 0 ? (
-        <p className="max-w-md text-sm leading-relaxed text-muted">
-          No one saved yet. A clear face and one photo that shows how they stand is enough to begin.
-        </p>
+        <div className="rounded-lg border border-dashed border-[#b8b8b8] px-5 py-8 text-center">
+          <p className="text-base font-semibold">No models yet</p>
+          <p className="mt-1 text-[13px] leading-[18px] text-muted">
+            A few clear face photos and one clothed, full-length photo are enough to begin.
+          </p>
+        </div>
       ) : null}
-      <ul className="grid gap-3 sm:grid-cols-2">
-        {personas.map((persona) => (
-          <li key={persona.id}>
-            <Link
-              to="/people/$personaId"
-              params={{ personaId: persona.id }}
-              className="flex min-h-20 items-center gap-3 rounded-lg border border-line bg-card p-3"
-            >
-              <BlobImage
-                blobId={coverBlobId(persona)}
-                alt=""
-                className="size-14 shrink-0 rounded-md"
-              />
-              <span className="min-w-0">
-                <span className="block truncate font-medium">{persona.name}</span>
-                <span className="block truncate text-sm text-muted">
-                  {persona.photos.length
-                    ? `Angles ${matchReport(persona).face} · Body ${matchReport(persona).body}`
-                    : "No photos yet"}
-                  {" · "}
-                  {formatDistanceToNow(persona.updatedAt, { addSuffix: true })}
+      <ul className="grid gap-2">
+        {personas.map((persona) => {
+          const report = matchReport(persona);
+          return (
+            <li key={persona.id}>
+              <Link
+                to="/people/$personaId"
+                params={{ personaId: persona.id }}
+                className="flex min-h-24 items-center gap-3.5 rounded-lg border border-line bg-card p-3.5 hover:bg-paper-2"
+              >
+                <BlobImage blobId={coverBlobId(persona)} alt="" className="size-16 shrink-0 rounded-full" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-base font-semibold leading-5">{persona.name}</span>
+                  <span className="block truncate text-[13px] leading-[18px] text-muted">{summary(persona)}</span>
+                  {persona.photos.length ? (
+                    <span className="mt-1 block truncate text-xs font-semibold leading-4 text-muted">
+                      LIKENESS: FACE {report.face}% · BODY {report.body}%
+                    </span>
+                  ) : null}
                 </span>
-              </span>
-            </Link>
-          </li>
-        ))}
+                <ArrowIcon />
+              </Link>
+            </li>
+          );
+        })}
       </ul>
+      {adding ? (
+        <Sheet
+          title="New model"
+          onClose={() => {
+            setAdding(false);
+            setError("");
+          }}
+        >
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void start(name);
+            }}
+          >
+            <FieldLabel htmlFor="person-name">Name</FieldLabel>
+            <TextField
+              id="person-name"
+              value={name}
+              autoFocus
+              onChange={(event) => {
+                setName(event.target.value);
+                if (error) setError("");
+              }}
+              maxLength={40}
+              autoComplete="off"
+            />
+            {error ? (
+              <p role="alert" className="mt-2 text-sm font-semibold text-danger">
+                {error}
+              </p>
+            ) : null}
+            <p className="my-3 text-[13px] leading-[18px] text-muted">
+              Only add adults who agreed to be photographed. Everything stays on this phone.
+            </p>
+            <Button type="submit" full disabled={busy}>
+              {busy ? "Starting" : "Continue"}
+            </Button>
+          </form>
+        </Sheet>
+      ) : null}
     </>
   );
 }

@@ -2,10 +2,10 @@ import type { InputHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
 const control =
-  "w-full rounded-md border border-line bg-card px-3 text-base text-ink placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink";
+  "w-full rounded-md border border-[#b8b8b8] bg-card px-3 text-base text-ink placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink";
 
 export function TextField({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={cn(control, "min-h-11", className)} {...props} />;
+  return <input className={cn(control, "min-h-12", className)} {...props} />;
 }
 
 export function TextArea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
@@ -23,7 +23,7 @@ export function FieldLabel({
 }) {
   return (
     <div className="mb-2 flex items-baseline justify-between gap-3">
-      <label htmlFor={htmlFor} className="text-sm font-medium text-ink">
+      <label htmlFor={htmlFor} className="text-sm font-semibold text-ink">
         {children}
       </label>
       {hint ? <span className="text-xs text-faint">{hint}</span> : null}

@@ -1,7 +1,9 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
-import { BackLink, Panel } from "@/components/take/shell";
+import { ArrowIcon, CrossIcon, NextIcon } from "@/components/take/icons";
+import { Choice, ConfirmBox, Lightbox, LinkField, UndoBar, useUndo } from "@/components/take/parts";
+import { BackButton, BackLink, Label, PageTitle, Panel } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextField } from "@/components/ui/field";
 import { deleteBlob, getBlob, putBlob } from "@/lib/take/db";
@@ -10,9 +12,13 @@ import { instagramTarget } from "@/lib/take/ig-parse";
 import { grokPostTarget } from "@/lib/take/grok-link";
 import { blobToDataUrl, dataUrlToBlob, fileToJpegBlob } from "@/lib/take/images";
 import { useStudio } from "@/lib/take/store";
-import { BODY_VIEWS, DEFAULT_SUGGESTIONS, GENERATED_VOICES, PHOTO_LIMIT, VOICE_TONES, bodyViewLabel, matchReport, photosOf, pickBodyPhotos, stampConfidence, type Analysis, type BodyForm, type Persona, type PersonaDefault, type PersonaPhoto, type PersonaVoice, type PhotoKind, type VoiceTone } from "@/lib/take/types";
+import { BODY_VIEWS, DEFAULT_SUGGESTIONS, GENERATED_VOICES, PHOTO_LIMIT, VOICE_TONES, bodyViewLabel, coverBlobId, matchReport, photosOf, pickBodyPhotos, stampConfidence, type Analysis, type BodyForm, type Persona, type PersonaDefault, type PersonaPhoto, type PersonaVoice, type PhotoKind, type VoiceTone } from "@/lib/take/types";
+
+const ITEMS = ["face", "body", "defaults", "voice", "measurements"] as const;
+type Item = (typeof ITEMS)[number];
 
 export const Route = createFileRoute("/people/$personaId")({
+  validateSearch: (search: Record<string, unknown>): { item?: Item } => ({ item: ITEMS.find((item) => item === search.item) }),
   component: PersonaPage,
 });
 
@@ -28,8 +34,8 @@ function PersonaPage() {
   if (!persona) {
     return (
       <>
-        <BackLink to="/people" label="People" />
-        <p className="text-sm text-muted">This person isn’t on this phone.</p>
+        <BackLink to="/people" label="Models" />
+        <p className="text-sm text-muted">This model isn’t on this phone.</p>
       </>
     );
   }
@@ -38,6 +44,7 @@ function PersonaPage() {
 
 function PersonaEditor({ personaId }: { personaId: string }) {
   const navigate = useNavigate();
+  const { item } = Route.useSearch();
   const persona = useStudio((state) => state.personas.find((item) => item.id === personaId));
   const patchPersona = useStudio((state) => state.patchPersona);
   const addPhotos = useStudio((state) => state.addPhotos);
@@ -48,18 +55,29 @@ function PersonaEditor({ personaId }: { personaId: string }) {
   const patchGrokSource = useStudio((state) => state.patchGrokSource);
   const removeGrokSource = useStudio((state) => state.removeGrokSource);
   const removePersona = useStudio((state) => state.removePersona);
+  const createPost = useStudio((state) => state.createPost);
+  const patchPost = useStudio((state) => state.patchPost);
   const [links, setLinks] = useState({ face: "", body: "" });
   const [grokLink, setGrokLink] = useState("");
   const [readingGrok, setReadingGrok] = useState(false);
   const [linking, setLinking] = useState<PhotoKind | null>(null);
   const [reading, setReading] = useState(false);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [item]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  if (!persona) return <p className="text-sm text-muted">This person isn’t on this phone.</p>;
+  if (!persona) return <p className="text-sm text-muted">This model isn’t on this phone.</p>;
 
   const analysis = persona.analysis;
+
+  async function shootWith() {
+    const id = await createPost();
+    await patchPost(id, { personaIds: [personaId], personaId });
+    await navigate({ to: "/posts/$postId", params: { postId: id }, search: { step: "shoot" } });
+  }
 
   function updateAnalysis(next: Analysis) {
     void patchPersona(personaId, { analysis: next });
@@ -338,8 +356,8 @@ function PersonaEditor({ personaId }: { personaId: string }) {
       }
       setNotice(
         bodies.length
-          ? "Reading saved on this phone."
-          : "Reading saved. No body photo, so height and weight are a weaker guess.",
+          ? "Photos checked. The score and measurements are up to date."
+          : "Photos checked. With no body photo, height and weight are a weaker guess.",
       );
     } catch (err) {
       const text = message(err);
@@ -349,163 +367,257 @@ function PersonaEditor({ personaId }: { personaId: string }) {
     }
   }
 
-  return (
-    <>
-      <BackLink to="/people" label="People" />
-      <p className="mb-2 text-sm text-muted">Persona</p>
-      <div className="mb-6 max-w-xl">
-        <FieldLabel htmlFor="persona-name" hint="Saved on this phone">
-          Name
-        </FieldLabel>
-        <TextField
-          id="persona-name"
-          value={persona.name}
-          maxLength={40}
-          onChange={(event) => void patchPersona(personaId, { name: event.target.value })}
-          onBlur={() => {
-            const trimmed = persona.name.trim();
-            if (!trimmed) void patchPersona(personaId, { name: "Untitled" });
-            else if (trimmed !== persona.name) void patchPersona(personaId, { name: trimmed });
-          }}
-        />
-      </div>
+  const faces = photosOf(persona, "face");
+  const bodies = photosOf(persona, "body");
+  const read = analysis && !analysis.refused ? analysis : null;
+  const open = (next: Item) => void navigate({ to: "/people/$personaId", params: { personaId }, search: { item: next } });
+  const overview = () => void navigate({ to: "/people/$personaId", params: { personaId }, search: {} });
 
-      <div className="mb-8 grid gap-4">
+  const messages = (
+    <>
+      {reading ? (
+        <p role="status" className="text-sm text-muted">
+          Checking face, hair and build…
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="text-sm font-semibold leading-5 text-danger">
+          {error}
+        </p>
+      ) : null}
+      {notice && !error ? (
+        <p role="status" className="text-sm leading-5 text-ink-soft">
+          {notice}
+        </p>
+      ) : null}
+    </>
+  );
+
+  if (item === "face" || item === "body") {
+    return (
+      <>
+        <BackButton label={persona.name} onClick={overview} />
         <PhotoLane
-          kind="face"
-          title="Face"
-          lede=""
-          photos={photosOf(persona, "face")}
-          coverId={persona.coverPhotoId}
-          link={links.face}
-          linking={linking === "face"}
+          key={item}
+          kind={item}
+          title={item === "face" ? "Face" : "Body type"}
+          lede={
+            item === "face"
+              ? "Any photos work. Front, three-quarter and side views give the closest likeness."
+              : "Any clothed photos work. Head-to-toe front, back and side views give the closest likeness."
+          }
+          photos={item === "face" ? faces : bodies}
+          coverId={item === "face" ? persona.coverPhotoId : null}
+          link={links[item]}
+          linking={linking === item}
           busy={linking !== null}
-          onLinkChange={(value) => setLinks((current) => ({ ...current, face: value }))}
-          onFiles={(list) => void onFiles("face", list)}
-          onSubmitLink={() => void onLink("face")}
+          onLinkChange={(value) => setLinks((current) => ({ ...current, [item]: value }))}
+          onFiles={(list) => void onFiles(item, list)}
+          onSubmitLink={() => void onLink(item)}
           onCover={(photoId) => void setCover(personaId, photoId)}
-          onRemove={(photoId) => void removePhoto(personaId, photoId)}
-        />
-        <PhotoLane
-          kind="body"
-          title="Body"
-          lede=""
-          photos={photosOf(persona, "body")}
-          coverId={null}
-          link={links.body}
-          linking={linking === "body"}
-          busy={linking !== null}
-          onLinkChange={(value) => setLinks((current) => ({ ...current, body: value }))}
-          onFiles={(list) => void onFiles("body", list)}
-          onSubmitLink={() => void onLink("body")}
-          onCover={() => undefined}
-          onView={(photoId, view) =>
-            void patchPersona(personaId, {
-              photos: persona.photos.map((photo) => (photo.id === photoId ? { ...photo, view } : photo)),
-            })
+          onView={
+            item === "body"
+              ? (photoId, view) =>
+                  void patchPersona(personaId, {
+                    photos: persona.photos.map((photo) => (photo.id === photoId ? { ...photo, view } : photo)),
+                  })
+              : undefined
           }
           onRemove={(photoId) => void removePhoto(personaId, photoId)}
+          messages={messages}
         />
-      </div>
-
-      <DefaultsBox
-        persona={persona}
-        onChange={(defaults) => void patchPersona(personaId, { defaults })}
-        onError={setError}
-      />
-
-      <VoiceBox
-        persona={persona}
-        onChange={(voices) => void patchPersona(personaId, { voices })}
-        onError={setError}
-      />
-
-      <MatchScores persona={persona} />
-
-      <div className="mb-8 flex flex-col items-start gap-3">
-        <Button onClick={() => void readPerson()} disabled={reading || persona.photos.length === 0}>
-          {reading ? "Reading" : analysis ? "Read again" : "Read features"}
-        </Button>
-        {reading ? (
-          <p className="text-sm text-muted">Looking at face, hair, build, and stature…</p>
-        ) : null}
-        {error ? (
-          <p role="alert" className="max-w-xl text-sm leading-relaxed text-danger">
-            {error}
-          </p>
-        ) : null}
-        {notice ? <p className="max-w-xl text-sm leading-relaxed text-muted">{notice}</p> : null}
-      </div>
-
-      {analysis && !analysis.refused ? (
-        <div className="grid gap-4">
-          <ReadingBlock title="Body">
-            {persona.bodyFigureId ? (
-              <BlobImage blobId={persona.bodyFigureId} alt="" className="w-full rounded-lg bg-paper-2" />
-            ) : null}
-            <BodySizes form={analysis.body.form} />
-          </ReadingBlock>
-          <ReadingBlock title="Stature">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <FieldLabel htmlFor="height" hint="cm">
-                Height
-              </FieldLabel>
-                <TextField
-                  id="height"
-                  inputMode="numeric"
-                  value={analysis.stature.heightCm ?? ""}
-                  onChange={(event) =>
-                    updateAnalysis({
-                      ...analysis,
-                      stature: { ...analysis.stature, heightCm: numberOrNull(event.target.value) },
-                    })
-                  }
-                />
-              </div>
-              <div>
-                <FieldLabel htmlFor="weight" hint="kg">
-                Weight
-              </FieldLabel>
-                <TextField
-                  id="weight"
-                  inputMode="numeric"
-                  value={analysis.stature.weightKg ?? ""}
-                  onChange={(event) =>
-                    updateAnalysis({
-                      ...analysis,
-                      stature: { ...analysis.stature, weightKg: numberOrNull(event.target.value) },
-                    })
-                  }
-                />
-              </div>
-            </div>
-          </ReadingBlock>
-        </div>
-      ) : null}
-
-      <div className="mt-10">
-        {confirmDelete ? (
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="danger"
-              onClick={() => {
-                void removePersona(personaId).then(() => navigate({ to: "/people" }));
-              }}
-            >
-              Confirm delete
-            </Button>
-            <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
-              Keep
-            </Button>
-          </div>
-        ) : (
-          <Button variant="danger" onClick={() => setConfirmDelete(true)}>
-            Delete persona
+        <div className="mt-5">
+          <MatchScore persona={persona} kind={item} />
+          <Button className="mt-3" full variant="secondary" onClick={() => void readPerson()} disabled={reading || persona.photos.length === 0}>
+            {reading ? "Checking" : analysis ? "Check photos again" : "Check photos"}
           </Button>
-        )}
+        </div>
+      </>
+    );
+  }
+
+  if (item === "defaults") {
+    return (
+      <>
+        <BackButton label={persona.name} onClick={overview} />
+        <PageTitle title="Defaults" lede={`Always kept on ${persona.name}, unless a shoot changes it.`} />
+        <div className="mb-3 empty:hidden">{messages}</div>
+        <DefaultsBox persona={persona} onChange={(defaults) => void patchPersona(personaId, { defaults })} onError={setError} />
+      </>
+    );
+  }
+
+  if (item === "voice") {
+    return (
+      <>
+        <BackButton label={persona.name} onClick={overview} />
+        <PageTitle title="Voice" lede="Make one or add a sample. The one marked Default is used in videos." />
+        <div className="mb-3 empty:hidden">{messages}</div>
+        <VoiceBox persona={persona} onChange={(voices) => void patchPersona(personaId, { voices })} onError={setError} />
+      </>
+    );
+  }
+
+  if (item === "measurements") {
+    return (
+      <>
+        <BackButton label={persona.name} onClick={overview} />
+        <PageTitle title="Measurements" lede="Worked out from the body photos. Sizes are in head widths." />
+        <div className="grid gap-4">
+          {messages}
+          {read ? (
+            <>
+              <Panel>
+                {persona.bodyFigureId ? <BlobImage blobId={persona.bodyFigureId} alt="Body outline, front and side" className="w-full rounded-md" /> : null}
+                <BodySizes form={read.body.form} />
+              </Panel>
+              <Panel className="grid grid-cols-2 gap-3">
+                <div>
+                  <FieldLabel htmlFor="height" hint="cm">
+                    Height
+                  </FieldLabel>
+                  <TextField
+                    id="height"
+                    inputMode="numeric"
+                    value={read.stature.heightCm ?? ""}
+                    onChange={(event) =>
+                      updateAnalysis({ ...read, stature: { ...read.stature, heightCm: numberOrNull(event.target.value) } })
+                    }
+                  />
+                </div>
+                <div>
+                  <FieldLabel htmlFor="weight" hint="kg">
+                    Weight
+                  </FieldLabel>
+                  <TextField
+                    id="weight"
+                    inputMode="numeric"
+                    value={read.stature.weightKg ?? ""}
+                    onChange={(event) =>
+                      updateAnalysis({ ...read, stature: { ...read.stature, weightKg: numberOrNull(event.target.value) } })
+                    }
+                  />
+                </div>
+              </Panel>
+            </>
+          ) : (
+            <p className="px-1 text-sm text-muted">Check the photos to work these out.</p>
+          )}
+          <Button full variant="secondary" onClick={() => void readPerson()} disabled={reading || persona.photos.length === 0}>
+            {reading ? "Checking" : analysis ? "Check photos again" : "Check photos"}
+          </Button>
+        </div>
+      </>
+    );
+  }
+
+  const defaultsOn = persona.defaults.filter((entry) => entry.enabled);
+  const voice = persona.voices.find((entry) => entry.isDefault) ?? persona.voices[0];
+  return (
+    <>
+      <BackLink to="/people" label="Models" />
+      <div className="mb-5 flex items-center gap-3.5 px-1">
+        <BlobImage blobId={coverBlobId(persona)} alt="" className="size-16 shrink-0 rounded-full" />
+        <div className="min-w-0 flex-1">
+          <label htmlFor="persona-name" className="sr-only">
+            Name
+          </label>
+          <input
+            id="persona-name"
+            value={persona.name}
+            maxLength={40}
+            className="w-full rounded-sm bg-transparent text-[28px] font-bold leading-[34px] tracking-tight hover:bg-paper-2"
+            onChange={(event) => void patchPersona(personaId, { name: event.target.value })}
+            onBlur={() => {
+              const trimmed = persona.name.trim();
+              if (!trimmed) void patchPersona(personaId, { name: "Untitled" });
+              else if (trimmed !== persona.name) void patchPersona(personaId, { name: trimmed });
+            }}
+          />
+          <p className="text-[13px] leading-[18px] text-muted">Tap the name to change it</p>
+        </div>
       </div>
+
+      <div className="grid gap-5">
+        <section>
+          <Label>Likeness score</Label>
+          <Panel className="grid gap-4">
+            <ScoreMeter label="Face" score={matchReport(persona).face} band={matchReport(persona).faceLabel} />
+            <ScoreMeter label="Body type" score={matchReport(persona).body} band={matchReport(persona).bodyLabel} />
+          </Panel>
+          <Button className="mt-2.5" full variant="secondary" onClick={() => void readPerson()} disabled={reading || persona.photos.length === 0}>
+            {reading ? "Checking" : analysis ? "Check photos again" : "Check photos"}
+          </Button>
+          <div className="mt-2 px-1 empty:hidden">{messages}</div>
+        </section>
+
+        <section>
+          <Label>Profile architecture</Label>
+          <div className="grid gap-2">
+            <RowGroup title="Identity">
+              <Row label="Face" photos={faces} status={count(faces.length)} onOpen={() => open("face")} />
+              <Row label="Body type" photos={bodies} status={count(bodies.length)} onOpen={() => open("body")} />
+              <Row label="Measurements" status={read ? "Worked out" : "Not yet"} onOpen={() => open("measurements")} />
+            </RowGroup>
+            <RowGroup title="Defaults">
+              <Row
+                label="Hair, jewellery, marks"
+                status={defaultsOn.length ? defaultsOn.map((entry) => entry.name).join(", ") : "Not added"}
+                onOpen={() => open("defaults")}
+              />
+              <Row label="Voice" status={voice ? `${voice.name}, ${voice.tone}` : "Not added"} onOpen={() => open("voice")} />
+            </RowGroup>
+          </div>
+        </section>
+
+        <Button full onClick={() => void shootWith()}>
+          Use in a shoot
+          <ArrowIcon />
+        </Button>
+        <Button variant="danger" className="justify-self-center" onClick={() => setConfirmDelete(true)}>
+          Delete model
+        </Button>
+      </div>
+      {confirmDelete ? (
+        <ConfirmBox
+          title={`Delete ${persona.name}?`}
+          body="This removes the saved photos, defaults and voice from this phone. Photos already made with this model stay in your Gallery. You can’t undo this."
+          keep="Keep model"
+          onKeep={() => setConfirmDelete(false)}
+          onConfirm={() => void removePersona(personaId).then(() => navigate({ to: "/people" }))}
+        />
+      ) : null}
     </>
+  );
+}
+
+const count = (total: number) => (total ? `${total} ${total === 1 ? "image" : "images"}` : "Add");
+
+function RowGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="overflow-hidden rounded-lg border border-line bg-card">
+      <h3 className="px-3.5 py-3 text-base font-semibold leading-5">{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+function Row({ label, status, photos = [], onOpen }: { label: string; status: string; photos?: PersonaPhoto[]; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex min-h-[60px] w-full items-center justify-between gap-3 border-t border-line px-3.5 py-2 text-left text-sm font-medium hover:bg-paper-2"
+    >
+      <span className="shrink-0">{label}</span>
+      <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted">
+        {photos.slice(0, 3).map((photo) => (
+          <BlobImage key={photo.id} blobId={photo.blobId} alt="" className="h-11 w-9 shrink-0 rounded" />
+        ))}
+        <span className="truncate">{status}</span>
+        <NextIcon size={18} />
+      </span>
+    </button>
   );
 }
 
@@ -524,6 +636,7 @@ function PhotoLane({
   onCover,
   onView,
   onRemove,
+  messages,
 }: {
   kind: PhotoKind;
   title: string;
@@ -539,189 +652,174 @@ function PhotoLane({
   onCover: (photoId: string) => void;
   onView?: (photoId: string, view: string) => void;
   onRemove: (photoId: string) => void;
+  messages: React.ReactNode;
 }) {
-  const photosRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
-  const linkId = `${kind}-link`;
+  const removal = useUndo(onRemove);
+  // Saved photos open view only. Edit unlocks removing and marking them.
+  const [editing, setEditing] = useState(photos.length === 0);
+  const [preview, setPreview] = useState<number | null>(null);
+  const shown = photos.filter((photo) => photo.id !== removal.hidden);
   return (
-    <Panel
-      tabIndex={0}
-      onPaste={(event) => {
-        const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
-        if (!files.length) return;
-        event.preventDefault();
-        onFiles(files);
-      }}
-    >
-      <div className="mb-3 flex items-end justify-between gap-3">
-        <h2 className="font-display text-2xl tracking-tight">{title}</h2>
-        <p className="text-xs text-faint">
-          {photos.length} / {PHOTO_LIMIT}
-        </p>
-      </div>
-      <p className="mb-4 text-sm leading-relaxed text-muted">{lede} You can paste a photo here.</p>
-      <div className="mb-3 flex flex-wrap gap-2">
-        <Button variant="secondary" onClick={() => photosRef.current?.click()} disabled={busy}>
-          Add photos
-        </Button>
-        <Button variant="secondary" onClick={() => cameraRef.current?.click()} disabled={busy}>
-          Camera
-        </Button>
-        <input
-          ref={photosRef}
-          className="sr-only"
-          type="file"
-          accept="image/*"
-          multiple
-          onChange={(event) => {
-            onFiles(event.target.files);
-            event.target.value = "";
-          }}
-        />
-        <input
-          ref={cameraRef}
-          className="sr-only"
-          type="file"
-          accept="image/*"
-          capture={kind === "face" ? "user" : "environment"}
-          onChange={(event) => {
-            onFiles(event.target.files);
-            event.target.value = "";
-          }}
-        />
-      </div>
-      <form
-        className="mb-4 flex flex-col gap-2 sm:flex-row"
-        onSubmit={(event) => {
-          event.preventDefault();
-          onSubmitLink();
-        }}
-      >
-        <div className="min-w-0 flex-1">
-          <FieldLabel htmlFor={linkId} hint="One or more">
-            Photo link
-          </FieldLabel>
-          <TextField
-            id={linkId}
-            value={link}
-            inputMode="url"
-            autoComplete="off"
-            placeholder="Instagram, image link, or Grok Imagine"
-            onChange={(event) => onLinkChange(event.target.value)}
-          />
+    <>
+      <div className="mb-5 flex items-start justify-between gap-3">
+        <div className="px-1">
+          <h1 className="text-[28px] font-bold leading-[34px] tracking-tight">{title}</h1>
+          <p className="mt-1 text-[13px] leading-[18px] text-muted">{lede}</p>
         </div>
-        <Button className="sm:self-end" type="submit" variant="secondary" disabled={busy || !link.trim()}>
-          {linking ? "Adding" : "Add link"}
-        </Button>
-      </form>
-      {photos.length === 0 ? (
-        <p className="text-sm text-muted">None yet.</p>
-      ) : (
-        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          {photos.map((photo) => {
-            const main = kind === "face" && photo.id === coverId;
-            return (
-              <li key={photo.id} className="rounded-lg border border-line bg-paper p-2">
-                <BlobImage blobId={photo.blobId} alt="" className="aspect-[3/4] w-full rounded-md" />
-                <div className={`mt-2 grid gap-2 ${kind === "face" ? "grid-cols-2" : "grid-cols-1"}`}>
-                  {kind === "face" ? (
-                    <Button
-                      variant={main ? "primary" : "secondary"}
-                      className="px-2"
-                      aria-pressed={main}
-                      onClick={() => onCover(photo.id)}
-                    >
-                      {main ? "Main" : "Use"}
-                    </Button>
+        {photos.length ? (
+          <Button variant={editing ? "primary" : "secondary"} className="shrink-0" onClick={() => setEditing(!editing)}>
+            {editing ? "Done" : "Edit"}
+          </Button>
+        ) : null}
+      </div>
+      <div className="grid gap-3">
+        <Label side={`${shown.length} of ${PHOTO_LIMIT}`}>Images</Label>
+        {messages}
+        {shown.length ? (
+          <ul className={`-mt-2 grid gap-2 ${editing ? "grid-cols-2" : "grid-cols-3"}`}>
+            {shown.map((photo, index) => {
+              const main = kind === "face" && photo.id === coverId;
+              const view = bodyViewLabel(photo.view);
+              return (
+                <li key={photo.id} className="relative">
+                  <button type="button" aria-label={`View image ${index + 1} large`} className="block w-full" onClick={() => setPreview(index)}>
+                    <BlobImage blobId={photo.blobId} alt="" className="aspect-[4/5] w-full rounded-lg" />
+                  </button>
+                  {!editing && (main || view) ? (
+                    <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-md bg-card px-1.5 text-xs font-semibold leading-5">
+                      {main ? "Main" : view}
+                    </span>
                   ) : null}
-                  <Button variant="ghost" className="px-2" onClick={() => onRemove(photo.id)}>
-                    Remove
-                  </Button>
-                </div>
-                {kind === "body" && onView ? (
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {BODY_VIEWS.map((view) => {
-                      const on = photo.view === view.id;
-                      return (
-                        <button
-                          key={view.id}
-                          type="button"
-                          aria-pressed={on}
-                          className={`rounded-full border px-2 py-1 text-xs ${on ? "border-ink bg-ink text-paper" : "border-line text-muted"}`}
-                          onClick={() => onView(photo.id, on ? "" : view.id)}
-                        >
-                          {view.label}
-                        </button>
-                      );
-                    })}
-                    {photo.view && !bodyViewLabel(photo.view) ? (
-                      <span className="px-1 py-1 text-xs text-muted">{photo.view}</span>
-                    ) : null}
-                  </div>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </Panel>
+                  {editing ? (
+                    <button
+                      type="button"
+                      aria-label={`Remove image ${index + 1}`}
+                      className="absolute right-0 top-0 flex size-11 items-center justify-center"
+                      onClick={() => removal.remove(photo.id)}
+                    >
+                      <span className="flex size-6 items-center justify-center rounded-full bg-ink text-card">
+                        <CrossIcon size={14} />
+                      </span>
+                    </button>
+                  ) : null}
+                  {editing && kind === "face" ? (
+                    <Choice on={main} className="mt-1.5 w-full" onClick={() => onCover(photo.id)}>
+                      {main ? "Main photo" : "Make main"}
+                    </Choice>
+                  ) : null}
+                  {editing && onView ? (
+                    <label className="mt-1.5 block">
+                      <span className="sr-only">What image {index + 1} shows</span>
+                      <select
+                        value={photo.view ?? ""}
+                        onChange={(event) => onView(photo.id, event.target.value)}
+                        className="h-11 w-full rounded-sm border border-[#b8b8b8] bg-card px-2 text-base"
+                      >
+                        <option value="">Which view?</option>
+                        {BODY_VIEWS.map((entry) => (
+                          <option key={entry.id} value={entry.id}>
+                            {entry.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+        {editing && shown.length < PHOTO_LIMIT ? (
+          <>
+            <LinkField
+              name={`${kind}-link`}
+              label="Paste image link"
+              placeholder="Paste image link"
+              value={link}
+              busy={linking}
+              action="Add"
+              multiple
+              onChange={onLinkChange}
+              onSubmit={(event) => {
+                event.preventDefault();
+                onSubmitLink();
+              }}
+              onFiles={(files) => onFiles(files ? [...files] : null)}
+            />
+            <Button variant="secondary" full disabled={busy} onClick={() => cameraRef.current?.click()}>
+              Take a photo
+            </Button>
+            <input
+              ref={cameraRef}
+              className="sr-only"
+              tabIndex={-1}
+              type="file"
+              accept="image/*"
+              aria-label="Take a photo"
+              capture={kind === "face" ? "user" : "environment"}
+              onChange={(event) => {
+                onFiles(event.target.files ? [...event.target.files] : null);
+                event.target.value = "";
+              }}
+            />
+            <p className="px-1 text-[13px] leading-[18px] text-muted">Instagram, Grok Imagine and image links all work.</p>
+          </>
+        ) : null}
+      </div>
+      {preview !== null && shown[preview] ? (
+        <Lightbox blobIds={shown.map((photo) => photo.blobId)} index={preview} label="Image" onIndex={setPreview} onClose={() => setPreview(null)} />
+      ) : null}
+      {removal.hidden ? <UndoBar text="Image removed" onUndo={removal.undo} /> : null}
+    </>
   );
 }
 
-function MatchScores({ persona }: { persona: Persona }) {
+function MatchScore({ persona, kind }: { persona: Persona; kind: PhotoKind }) {
   const report = matchReport(persona);
+  const face = kind === "face";
+  const tips = face ? report.faceTips : report.bodyTips;
   return (
-    <Panel className="mb-8">
-      <h2 className="font-display text-2xl tracking-tight">Match</h2>
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <ScoreMeter label="Angles" score={report.face} band={report.faceLabel} />
-        <ScoreMeter label="Body" score={report.body} band={report.bodyLabel} />
-      </div>
-      <div className="mt-5 grid gap-4 sm:grid-cols-2">
-        <TipList title="Raise the angle score" tips={report.faceTips} />
-        <TipList title="Raise the body score" tips={report.bodyTips} />
-      </div>
-    </Panel>
+    <section>
+      <Label>Likeness score</Label>
+      <Panel>
+        <ScoreMeter label={face ? "Face" : "Body type"} score={face ? report.face : report.body} band={face ? report.faceLabel : report.bodyLabel} />
+        <p className="mt-2 text-[13px] leading-[18px] text-muted">An estimate of how closely new shoots will match, based on these photos.</p>
+        {tips.length ? (
+          <>
+            <h3 className="mt-3 border-t border-line pt-3 text-sm font-semibold">To raise the score</h3>
+            <ul className="mt-1.5 grid gap-1.5">
+              {tips.map((tip) => (
+                <li key={tip} className="text-[13px] leading-[18px] text-ink-soft">
+                  {tip}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+      </Panel>
+    </section>
   );
 }
 
 function ScoreMeter({ label, score, band }: { label: string; score: number; band: string }) {
   return (
     <div>
-      <div className="flex items-baseline justify-between gap-3">
-        <p className="text-sm font-medium">{label}</p>
-        <p className="text-sm text-muted">{band}</p>
-      </div>
-      <p className="font-display text-4xl tracking-tight">{score}</p>
+      <p className="text-[13px] font-semibold text-muted">{label}</p>
+      <p className="mb-1.5 flex items-baseline gap-2">
+        <span className="text-[28px] font-bold leading-9 tracking-tight">{score}%</span>
+        <span className="text-[15px] font-semibold">{band}</span>
+      </p>
       <div
-        className="mt-2 h-1.5 overflow-hidden rounded-full bg-paper-2"
+        className="h-2 overflow-hidden rounded-full bg-line"
         role="meter"
-        aria-label={`${label} match`}
+        aria-label={`${label} likeness`}
         aria-valuenow={score}
         aria-valuemin={0}
         aria-valuemax={100}
       >
-        <div className="h-full bg-ink" style={{ width: `${score}%` }} />
+        <div className="h-full rounded-full bg-ink" style={{ width: `${score}%` }} />
       </div>
-    </div>
-  );
-}
-
-function TipList({ title, tips }: { title: string; tips: string[] }) {
-  return (
-    <div>
-      <h3 className="text-sm font-medium">{title}</h3>
-      {tips.length === 0 ? (
-        <p className="mt-2 text-sm leading-relaxed text-muted">This set is enough.</p>
-      ) : (
-        <ul className="mt-2 grid gap-2">
-          {tips.map((tip) => (
-            <li key={tip} className="text-sm leading-relaxed text-muted">
-              {tip}
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }
@@ -751,15 +849,6 @@ function BodySizes({ form }: { form: BodyForm | null }) {
         </div>
       ))}
     </dl>
-  );
-}
-
-function ReadingBlock({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <Panel>
-      <h2 className="mb-3 font-display text-2xl tracking-tight">{title}</h2>
-      {children}
-    </Panel>
   );
 }
 
@@ -833,7 +922,6 @@ function DefaultsBox({
 
   return (
     <Panel className="mb-8">
-      <h2 className="font-display text-2xl tracking-tight">Defaults</h2>
       <div className="mt-3 flex flex-wrap gap-2">
         {DEFAULT_SUGGESTIONS.map((name) => {
           const on = defaults.some((item) => item.name.toLowerCase() === name.toLowerCase());
@@ -842,7 +930,7 @@ function DefaultsBox({
               key={name}
               type="button"
               disabled={on}
-              className={`rounded-full border px-2 py-1 text-xs ${on ? "border-ink bg-ink text-paper" : "border-line text-muted"}`}
+              className={`min-h-11 rounded-full border px-3 text-sm ${on ? "border-ink bg-ink text-paper" : "border-line text-muted"}`}
               onClick={() => addName(name)}
             >
               {name}
@@ -886,7 +974,7 @@ function DefaultsBox({
                 <button
                   type="button"
                   aria-pressed={item.enabled}
-                  className={`rounded-full border px-2 py-1 text-xs ${item.enabled ? "border-ink bg-ink text-paper" : "border-line text-muted"}`}
+                  className={`min-h-11 rounded-full border px-3 text-sm ${item.enabled ? "border-ink bg-ink text-paper" : "border-line text-muted"}`}
                   onClick={() => save(defaults.map((entry) => (entry.id === item.id ? { ...entry, enabled: !entry.enabled } : entry)))}
                 >
                   {item.enabled ? "On" : "Off"}
@@ -1040,10 +1128,7 @@ function VoiceBox({
 
   return (
     <Panel className="mb-8">
-      <h2 className="font-display text-2xl tracking-tight">Voice</h2>
-      <p className="mt-1 text-sm leading-relaxed text-muted">
-        Add a sample or generate one. The default voice is used when this person acts.
-      </p>
+      <h2 className="text-sm font-semibold">Tone</h2>
       <div className="mt-3 flex flex-wrap gap-2">
         {VOICE_TONES.map((item) => (
           <button
@@ -1058,6 +1143,7 @@ function VoiceBox({
         ))}
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
+        <h2 className="w-full text-sm font-semibold">Ready-made voice</h2>
         {GENERATED_VOICES.map((voice) => (
           <button
             key={voice.id}

@@ -1,16 +1,31 @@
-# Shoot handoff
+# STUDIO handoff (the app was called Shoot)
 
-Current build: **v71**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot), branch `main`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v72**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
+
+## Working on the redesign branch
+
+More than one tool works on `studio-redesign`, one at a time.
+
+- Pull the latest `studio-redesign` before changing anything, and push when done. Never force push.
+- Do not merge into `main` until the owner asks.
+- Keep the look: black, white and grey, Inter, and the shared pieces in `src/components/take/parts.tsx`, `shell.tsx` and `icons.tsx`. Do not bring back the cream background or the serif headings.
+- The prompts and the calls to xAI in `functions.ts` were not changed by the redesign.
+
+The tabs are Desk, Models, Shoot, Edit, Post and Gallery. Shoot, Edit and Post are three steps of one shoot: `/posts/$postId?step=shoot|edit|post`. `/shoot`, `/edit` and `/post` open the shoot last worked on. Keep the three steps in one mounted route, because a running shoot lives in that component. In the code a model is still a `Persona` and a shoot is still a `Post`, so photos saved by v71 keep working.
+
+A frame with `keep: false` stays out of the post, the share and the download. Removing a picture waits five seconds for Undo (`useUndo`).
+
+Next stages, not built yet: shot-by-shot editor with a tone, seconds and product switch per shot; 1 to 15 second clips; sending the saved voice’s sound with a clip; studio light setups; product in photo shoots; test photo for the likeness score; gallery search, filters and favourites; Instagram connection; Google Drive.
 
 ## Where things live
 
 | Path | Role |
 |---|---|
-| [src/routes/index.tsx](src/routes/index.tsx) | Desk. Recent people and posts. |
-| [src/routes/people/$personaId.tsx](src/routes/people/$personaId.tsx) | Face, body, defaults, voice, read, body diagram. |
-| [src/routes/posts/$postId.tsx](src/routes/posts/$postId.tsx) | Reference frames, people, look, light, overrides, shoot, stack, caption. |
+| [src/routes/index.tsx](src/routes/index.tsx) | Desk. Start a shoot, recent activity. |
+| [src/routes/people/$personaId.tsx](src/routes/people/$personaId.tsx) | A model. The overview, then `?item=face|body|defaults|voice|measurements`. |
+| [src/routes/posts/$postId.tsx](src/routes/posts/$postId.tsx) | One shoot, in three steps: Shoot, Edit, Post. |
 | [src/routes/video.tsx](src/routes/video.tsx) | Start/end clip, or Act with people, place, costume, description, and a pasted table. |
 | [src/routes/gallery.tsx](src/routes/gallery.tsx) | Pictures and clips on this phone. Share, download, delete. |
 | [src/lib/take/functions.ts](src/lib/take/functions.ts) | Server functions. Reading, still generation, video start. |
@@ -55,13 +70,13 @@ When a costume, place, or pose override is on, it replaces only that variable. T
 
 Look switches (realistic, amateur, bio, photo) and the light switch are prompt text. They must not change who the person is, and they must not silently cancel an override.
 
-“Post to Instagram” opens the system share sheet. It does not publish. Gallery delete removes the picture and, for a still, the frame inside the post. There is no confirm and no undo.
+Share opens the system share sheet. It does not publish. Gallery delete removes the picture and, for a still, the frame inside its shoot. It asks first and cannot be undone.
 
 ## Persona read
 
 Read sends compressed face and body photographs. It stores a written analysis the persona page no longer shows, plus the six body sizes. It then draws a front-and-side silhouette into `bodyFigureId`. The image model rejects a sixth input, so the diagram uses at most five body photographs.
 
-The persona page has no prose fields for face, hair, brief, or identity. Do not put those back unless the product decision changes. Desk still shows `analysis.presentation` on recent people. That line is stale relative to the persona page.
+The persona page has no prose fields for face, hair, brief, or identity. Do not put those back unless the product decision changes.
 
 ## Video
 
@@ -80,12 +95,11 @@ Dev server is `npm run dev` on port 8080. Do not commit `.env`.
 
 ## Open product gaps
 
-Recorded from the v70 audit. Not built.
+Recorded from the v70 audit, minus what v72 fixed. Not built.
 
-- The post screen is one long form. A shoot summary should show which variables are still the reference and which are overridden, including whether the costume picture actually fit.
-- Share buttons should say Share, not Post to Instagram.
-- Gallery delete should confirm, and should say that the post frame goes too.
+- A shoot summary should show which variables are still the reference and which are overridden, including whether the costume picture actually fit.
 - Four look switches can contradict a costume or a makeup default.
 - Match scores and body sizes are shown without a short legend.
 - Video does not preview the parsed table.
-- Desk does not link to Video or Gallery.
+- The Act prompt is cut at 1,100 characters, so later rows of a long table can be lost.
+- A saved voice reaches a clip by name only. Its sound is not sent.

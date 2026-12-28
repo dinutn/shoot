@@ -2,7 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { formatDistanceToNow } from "date-fns";
 import { useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
-import { PageTitle } from "@/components/take/shell";
+import { BackLink, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { useStudio } from "@/lib/take/store";
 
@@ -21,7 +21,7 @@ function PostsPage() {
     setBusy(true);
     try {
       const id = await createPost();
-      await navigate({ to: "/posts/$postId", params: { postId: id } });
+      await navigate({ to: "/posts/$postId", params: { postId: id }, search: { step: "shoot" } });
     } finally {
       setBusy(false);
     }
@@ -29,21 +29,18 @@ function PostsPage() {
 
   return (
     <>
-      <PageTitle
-        kicker="Posts"
-        title="Instagram posts"
-        lede="Posts stay on this phone. Open one to keep editing frames, switches, and the caption."
-      />
+      <BackLink to="/" label="Desk" />
+      <PageTitle title="Your shoots." lede="Open one to carry on. Everything stays on this phone." />
       <Button onClick={() => void start()} disabled={busy}>
-        {busy ? "Starting" : "New post"}
+        {busy ? "Starting" : "New shoot"}
       </Button>
       {!ready ? <p className="mt-6 text-sm text-muted">Opening your desk…</p> : null}
       {ready && posts.length === 0 ? (
         <p className="mt-6 max-w-md text-sm leading-relaxed text-muted">
-          No posts yet. A new post can start from an Instagram link or from pictures you upload.
+          No shoots yet. A shoot starts from an Instagram link or from pictures you upload.
         </p>
       ) : null}
-      <ul className="mt-6 grid gap-3 sm:grid-cols-2">
+      <ul className="mt-6 grid gap-2">
         {posts.map((post) => {
           const readyFrames = post.frames.filter((frame) => frame.status === "ready").length;
           const thumb =
@@ -55,13 +52,14 @@ function PostsPage() {
               <Link
                 to="/posts/$postId"
                 params={{ postId: post.id }}
+                search={{ step: post.frames.length ? "edit" : "shoot" }}
                 className="flex min-h-20 items-center gap-3 rounded-lg border border-line bg-card p-3"
               >
-                <BlobImage blobId={thumb} alt="" className="size-14 shrink-0 rounded-md" />
+                <BlobImage blobId={thumb} alt="" className="h-[72px] w-14 shrink-0 rounded-md" />
                 <span className="min-w-0">
-                  <span className="block truncate font-medium">{post.title}</span>
+                  <span className="block truncate font-semibold">{post.title}</span>
                   <span className="block truncate text-sm text-muted">
-                    {readyFrames ? `${readyFrames} ready` : `${post.references.length} references`}
+                    {readyFrames ? `${readyFrames} ${readyFrames === 1 ? "photo" : "photos"}` : `${post.references.length} references`}
                     {post.savedAt ? " · Saved" : ""}
                     {" · "}
                     {formatDistanceToNow(post.updatedAt, { addSuffix: true })}

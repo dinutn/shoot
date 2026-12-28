@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
+import { TickIcon } from "@/components/take/icons";
+import { Choice, ConfirmBox } from "@/components/take/parts";
 import { PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { deleteBlob, getBlob } from "@/lib/take/db";
@@ -13,6 +15,8 @@ import { nextVersion } from "@/lib/take/types";
 export const Route = createFileRoute("/gallery")({
   component: GalleryPage,
 });
+
+const textButton = "min-h-11 text-sm font-semibold underline underline-offset-4";
 
 type Picture = {
   id: string;
@@ -33,6 +37,7 @@ function GalleryPage() {
   const [notice, setNotice] = useState("");
   const [editNote, setEditNote] = useState("");
   const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     const sync = () => setClips(loadClips());
@@ -52,6 +57,8 @@ function GalleryPage() {
   );
   const videos = clips.filter((clip) => clip.status === "ready" && clip.blobId);
   const items = tab === "picture" ? pictures : videos;
+
+  const noun = (count: number) => (tab === "picture" ? "photo" : "video") + (count === 1 ? "" : "s");
 
   function switchTab(next: "picture" | "video") {
     setTab(next);
@@ -95,7 +102,7 @@ function GalleryPage() {
       const title = "title" in item ? item.title : item.name;
       const safe = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "shoot";
       const ext = tab === "picture" ? "jpg" : "mp4";
-      files.push(new File([blob], `shoot-${safe}.${ext}`, { type: blob.type || (tab === "picture" ? "image/jpeg" : "video/mp4") }));
+      files.push(new File([blob], `studio-${safe}.${ext}`, { type: blob.type || (tab === "picture" ? "image/jpeg" : "video/mp4") }));
     }
     return files;
   }
@@ -110,16 +117,16 @@ function GalleryPage() {
     }
     try {
       if (navigator.canShare?.({ files })) {
-        await navigator.share({ files, title: "Shoot" });
-        setNotice("Instagram can take this from the share sheet. Shoot can’t publish into the account by itself.");
+        await navigator.share({ files, title: "STUDIO" });
+        setNotice("Finish the post in the app you picked.");
         return;
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(err instanceof Error ? err.message : "Couldn’t hand the selection to Instagram.");
+      setError(err instanceof Error ? err.message : "Couldn’t share the selection.");
       return;
     }
-    setError("This phone can’t hand the selection to Instagram. Download it and add it there.");
+    setError("This device can’t share these. Download them and add them there.");
   }
 
   async function downloadSelected() {
@@ -178,7 +185,7 @@ function GalleryPage() {
       setClips(loadClips());
       setEditNote("");
       setOpen(null);
-      setNotice("The edit is rendering. Open Video to watch it.");
+      setNotice("The new version is being made. You can watch it under Shoot, Video.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "The edit didn’t start.");
     } finally {
@@ -188,43 +195,56 @@ function GalleryPage() {
 
   return (
     <>
-      <PageTitle kicker="Gallery" title="On this phone" lede="Pictures and clips from your shoots. Open one, or select several." />
-      <div className="mb-4 flex gap-2">
-        <Button variant={tab === "picture" ? "primary" : "secondary"} onClick={() => switchTab("picture")}>
-          Picture
-        </Button>
-        <Button variant={tab === "video" ? "primary" : "secondary"} onClick={() => switchTab("video")}>
-          Video
-        </Button>
-        <Button
-          variant={selecting ? "primary" : "secondary"}
-          onClick={() => {
-            setSelecting((value) => !value);
-            setSelected([]);
-          }}
-        >
-          {selecting ? "Done" : "Select"}
-        </Button>
+      <PageTitle title="Your creative library." lede="Photos and videos from your shoots, saved on this phone." />
+      <div className="mb-2 grid grid-cols-2 gap-2">
+        <Choice on={tab === "picture"} onClick={() => switchTab("picture")}>
+          Photos
+        </Choice>
+        <Choice on={tab === "video"} onClick={() => switchTab("video")}>
+          Videos
+        </Choice>
       </div>
-      {selecting && selected.length > 0 ? (
-        <div className="mb-4 flex flex-wrap gap-2">
-          <Button onClick={() => void shareSelected()}>Post to Instagram</Button>
-          <Button variant="secondary" onClick={() => void downloadSelected()}>
-            Download
-          </Button>
-          <Button variant="ghost" onClick={() => void removeSelected()}>
-            Delete {selected.length}
-          </Button>
-        </div>
-      ) : null}
+      <div className="mb-2 flex min-h-11 items-center justify-between px-1">
+        <span role="status" className="text-sm font-semibold">
+          {selecting ? `${selected.length} selected` : `${items.length} ${noun(items.length)}`}
+        </span>
+        {items.length ? (
+          <span className="flex gap-4">
+            {selecting ? (
+              <button
+                type="button"
+                className={textButton}
+                onClick={() => setSelected(selected.length === items.length ? [] : items.map((item) => item.id))}
+              >
+                {selected.length === items.length ? "Clear all" : "Select all"}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={textButton}
+              onClick={() => {
+                setSelecting((value) => !value);
+                setSelected([]);
+              }}
+            >
+              {selecting ? "Cancel" : "Select"}
+            </button>
+          </span>
+        ) : null}
+      </div>
       {error ? (
         <p role="alert" className="mb-3 text-sm text-danger">
           {error}
         </p>
       ) : null}
       {notice ? <p className="mb-3 text-sm text-muted">{notice}</p> : null}
-      {items.length === 0 ? <p className="text-sm text-muted">Nothing here yet.</p> : null}
-      <ul className="grid grid-cols-3 gap-1">
+      {items.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-[#b8b8b8] px-5 py-8 text-center">
+          <p className="text-base font-semibold">No {noun(2)} yet</p>
+          <p className="mt-1 text-[13px] leading-[18px] text-muted">What you shoot is saved here.</p>
+        </div>
+      ) : null}
+      <ul className="grid grid-cols-3 gap-1.5">
         {items.map((item, index) => {
           const on = selected.includes(item.id);
           const thumb = "thumbId" in item && item.thumbId ? item.thumbId : item.blobId;
@@ -232,8 +252,9 @@ function GalleryPage() {
             <li key={item.id}>
               <button
                 type="button"
+                aria-label={`${selecting ? "Select" : "Open"} ${noun(1)} ${index + 1}, ${"title" in item ? item.title : item.name}`}
                 aria-pressed={selecting ? on : undefined}
-                className={`relative block w-full overflow-hidden rounded-md ${on ? "ring-2 ring-ink" : ""}`}
+                className={`relative block w-full overflow-hidden rounded-md ${on ? "ring-[2.5px] ring-ink" : ""}`}
                 onClick={() => (selecting ? toggle(item.id) : setOpen(index))}
               >
                 {thumb ? (
@@ -242,13 +263,49 @@ function GalleryPage() {
                   <span className="block aspect-[3/4] bg-ink" />
                 )}
                 {selecting ? (
-                  <span className={`absolute right-1 top-1 size-5 rounded-full border ${on ? "border-ink bg-ink" : "border-paper bg-paper/80"}`} />
+                  <span
+                    className={`absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-full border-[1.5px] border-ink ${
+                      on ? "bg-ink text-card" : "bg-card text-transparent"
+                    }`}
+                  >
+                    <TickIcon />
+                  </span>
                 ) : null}
               </button>
             </li>
           );
         })}
       </ul>
+      {selecting ? (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card pb-[env(safe-area-inset-bottom)]">
+          <div className="mx-auto flex h-[72px] max-w-xl items-center gap-2 px-[18px]">
+            <Button variant="danger" className="px-2" disabled={!selected.length} onClick={() => setConfirming(true)}>
+              Delete
+            </Button>
+            <Button variant="secondary" className="px-3" disabled={!selected.length} onClick={() => void downloadSelected()}>
+              Download
+            </Button>
+            <Button className="min-w-0 flex-1 px-2" disabled={!selected.length} onClick={() => void shareSelected()}>
+              Share
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      {confirming ? (
+        <ConfirmBox
+          title={`Delete ${selected.length} ${noun(selected.length)}?`}
+          body={
+            tab === "picture"
+              ? "This also takes them out of their shoot. You can’t undo this."
+              : "This removes them from this phone. You can’t undo this."
+          }
+          onKeep={() => setConfirming(false)}
+          onConfirm={() => {
+            setConfirming(false);
+            void removeSelected();
+          }}
+        />
+      ) : null}
       {open !== null && items[open] ? (
         <Viewer
           title={"title" in items[open] ? items[open].title : items[open].name}
@@ -317,7 +374,7 @@ function Viewer({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex flex-col bg-ink text-paper"
+      className="fixed inset-0 z-50 flex flex-col bg-ink text-card"
       onTouchStart={(event) => {
         startX.current = event.changedTouches[0]?.clientX ?? 0;
       }}
@@ -355,17 +412,17 @@ function Viewer({
           }}
         >
           <label className="min-w-0 flex-1 text-sm">
-            <span className="mb-1 block text-paper/80">Edit</span>
+            <span className="mb-1 block text-card/80">Edit</span>
             <textarea
               value={editNote ?? ""}
               maxLength={400}
               rows={2}
               placeholder="Slow the turn. Keep the same person."
-              className="w-full rounded-md bg-paper px-3 py-2 text-ink"
+              className="w-full rounded-md bg-card px-3 py-2 text-ink"
               onChange={(event) => onEditNote?.(event.target.value)}
             />
           </label>
-          <button type="submit" disabled={editing} className="min-h-11 rounded-md bg-paper px-3 text-sm font-medium text-ink">
+          <button type="submit" disabled={editing} className="min-h-11 rounded-md bg-card px-3 text-sm font-medium text-ink">
             {editing ? "Starting" : "Edit"}
           </button>
         </form>
