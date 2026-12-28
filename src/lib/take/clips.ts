@@ -1,3 +1,4 @@
+import { spaceName } from "@/lib/take/space";
 export const CLIPS_KEY = "shoot-clips-v1";
 
 export type ClipStatus = "making" | "paused" | "stopped" | "ready" | "error";
@@ -21,7 +22,7 @@ export type Clip = {
 
 export function loadClips(): Clip[] {
   try {
-    const raw = localStorage.getItem(CLIPS_KEY);
+    const raw = localStorage.getItem(spaceName(CLIPS_KEY));
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     if (!Array.isArray(parsed)) return [];
     return parsed.map((item) => {
@@ -54,7 +55,7 @@ export function loadClips(): Clip[] {
 }
 
 export function saveClips(clips: Clip[]) {
-  localStorage.setItem(CLIPS_KEY, JSON.stringify(clips.slice(0, 24)));
+  localStorage.setItem(spaceName(CLIPS_KEY), JSON.stringify(clips.slice(0, 24)));
   if (typeof window !== "undefined") window.dispatchEvent(new Event("shoot-clips"));
 }
 

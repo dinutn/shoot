@@ -13,6 +13,7 @@ import {
 } from "@/components/take/icons";
 import { currentShootId, readStep, useCurrentShoot, type Step } from "@/lib/take/current";
 import { onResume } from "@/lib/take/resume";
+import { openSpace } from "@/lib/take/space";
 import { useDesk, useStudio } from "@/lib/take/store";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { cn } from "@/lib/utils";
@@ -68,14 +69,17 @@ function TabLink({
 }
 
 export function Shell({ children }: { children: ReactNode }) {
-  useDesk();
   const active = useActiveTab();
   const path = useRouterState({ select: (state) => state.location.pathname });
   const { user, isPending } = useCurrentUserState();
   // Once someone is in, a lost session must not unmount a running shoot. The
   // header offers Sign in again, and signing out reloads the page.
   const entered = useRef(false);
-  if (user) entered.current = true;
+  if (user) {
+    openSpace(user);
+    entered.current = true;
+  }
+  useDesk(entered.current);
   const inside = entered.current && path !== "/login";
   const [awake, setAwake] = useState(0);
   useEffect(() => onResume(() => setAwake((value) => value + 1)), []);

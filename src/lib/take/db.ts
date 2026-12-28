@@ -1,3 +1,4 @@
+import { spaceName } from "@/lib/take/space";
 import type { Persona, Post } from "@/lib/take/types";
 
 const DB_NAME = "take";
@@ -69,6 +70,8 @@ function readBlobs(db: IDBDatabase): Promise<{ key: string; blob: Blob }[]> {
 }
 
 async function migrateLegacy(db: IDBDatabase): Promise<void> {
+  // The oldest save belongs to the first account only.
+  if (db.name !== DB_NAME) return;
   if (typeof localStorage !== "undefined" && localStorage.getItem(MIGRATED) === "1") return;
   const personas = await requestResult(db.transaction("personas", "readonly").objectStore("personas").count());
   const posts = await requestResult(db.transaction("posts", "readonly").objectStore("posts").count());
@@ -107,7 +110,7 @@ async function migrateLegacy(db: IDBDatabase): Promise<void> {
 
 function openDb(): Promise<IDBDatabase> {
   const opened = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    const request = indexedDB.open(spaceName(DB_NAME), DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains("personas")) {

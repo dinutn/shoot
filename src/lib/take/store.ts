@@ -630,15 +630,17 @@ export const useStudio = create<Studio>((set, get) => ({
     }),
 }));
 
-export function useDesk() {
+/** Load the signed-in person’s work. Waits until `open`, when their files are known. */
+export function useDesk(open: boolean) {
   const hydrate = useStudio((state) => state.hydrate);
   const ready = useStudio((state) => state.ready);
   useEffect(() => {
+    if (!open) return;
     void hydrate();
     return onResume(() => {
       if (!useStudio.getState().ready) void useStudio.getState().hydrate();
     });
-  }, [hydrate]);
+  }, [hydrate, open]);
   return ready;
 }
 

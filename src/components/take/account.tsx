@@ -56,8 +56,8 @@ export function LoginScreen({ failed }: { failed?: boolean }) {
       </p>
       <SignInChoices failed={failed} />
       <p className="mt-4 text-[13px] leading-[18px] text-muted">
-        Your models, shoots and photos stay on this device. Signing in on another device won’t bring
-        them across.
+        Each account has its own models, shoots and photos. They’re kept on this device, so signing
+        in on another one won’t bring them across.
       </p>
     </div>
   );

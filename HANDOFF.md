@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v74**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v75**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -30,7 +30,9 @@ Sign-in is **on** (Google or X through the prewired auth in `src/lib/auth`; peop
 - Every server function uses `authMiddleware`. Anything new that calls xAI must call `charge(context.userId, kind)` first ([src/lib/take/usage.server.ts](src/lib/take/usage.server.ts)) and `refund` when nothing came back.
 - Limits per person per day: 20 photos, 3 clips, and 100 small helpers (photo checks, captions, voices). Change them with the server settings `DAILY_PHOTO_LIMIT`, `DAILY_CLIP_LIMIT` and `DAILY_HELP_LIMIT`. The day starts again at midnight, India time.
 - `OWNER_EMAILS` (comma separated) lists the people with no limit. Until it is set, the owner has the same limits as everyone else.
-- Models, shoots and photos are still only in the browser. They are not tied to an account, so two people sharing one browser see the same work.
+- Each account has its own files in the browser ([src/lib/take/space.ts](src/lib/take/space.ts)). The first account to sign in on a browser keeps the work saved before sign-in existed; other accounts start empty. Name any new browser storage with `spaceName(...)`.
+- Files are matched by the account's email, so Google and X count as two accounts.
+- The files are still only in that browser: they do not follow an account to another device, and they are separated, not encrypted.
 
 ## Where things live
 
