@@ -252,6 +252,7 @@ export function ConfirmBox({
   body,
   keep = "Keep",
   confirm = "Delete",
+  calm = false,
   onKeep,
   onConfirm,
 }: {
@@ -259,6 +260,8 @@ export function ConfirmBox({
   body: string;
   keep?: string;
   confirm?: string;
+  /** Nothing is lost by going ahead, so the button is black, not red. */
+  calm?: boolean;
   onKeep: () => void;
   onConfirm: () => void;
 }) {
@@ -285,7 +288,7 @@ export function ConfirmBox({
           <button
             type="button"
             onClick={onConfirm}
-            className="min-h-12 rounded-md bg-danger text-[15px] font-semibold text-card"
+            className={`min-h-12 rounded-md text-[15px] font-semibold text-card ${calm ? "bg-ink" : "bg-danger"}`}
           >
             {confirm}
           </button>

@@ -54,7 +54,6 @@ import {
   chosenPersonaIds,
   coverBlobId,
   liveOverrides,
-  matchReport,
   shotPictureCount,
   emptyCostume,
   personaCanTake,
@@ -73,6 +72,14 @@ import {
   type ScenePartId,
 } from "@/lib/take/types";
 import { readTags } from "@/lib/take/photo-tags";
+import {
+  faceLine,
+  faceWarning,
+  lowMatch,
+  measuredFace,
+  measureFrame,
+  type MeasuredFace,
+} from "@/lib/take/likeness";
 import { fullCaption, Mentions } from "@/components/take/mentions";
 import { PostPreview } from "@/components/take/post-preview";
 import { SavedShoots } from "@/components/take/saved-shoots";
@@ -95,11 +102,11 @@ function frameAspect(aspect: AspectId): string {
   return "aspect-[3/4]";
 }
 
-function personStatus(person: Persona): string {
+function personStatus(person: Persona, measured: MeasuredFace | null): string {
   if (!photosOf(person, "face").length) return "Needs a face";
   if (!photosOf(person, "body").length) return "Needs a body";
   if (!personaCanTake(person)) return "Needs a reading";
-  return `${matchReport(person).face}% likeness`;
+  return measured ? `${measured.score}% face match` : "Face not measured yet";
 }
 
 function identityLine(person: Persona): string {
@@ -145,6 +152,8 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const CHECKING = "Checking the face";
+
 const shootsInFlight = new Set<string>();
 
 function whenActive(): Promise<void> {
@@ -186,6 +195,7 @@ function PostStudio({ postId }: { postId: string }) {
   const remember = useCurrentShoot((state) => state.remember);
   const post = useStudio((state) => state.posts.find((item) => item.id === postId));
   const personas = useStudio((state) => state.personas);
+  const posts = useStudio((state) => state.posts);
   const patchPost = useStudio((state) => state.patchPost);
   const patchPersona = useStudio((state) => state.patchPersona);
   const addReferenceBlob = useStudio((state) => state.addReferenceBlob);
@@ -228,6 +238,13 @@ function PostStudio({ postId }: { postId: string }) {
         .findIndex((frame) => frame.id === search.frame),
     ),
   );
+  const [question, setQuestion] = useState<{
+    title: string;
+    body: string;
+    keep: string;
+    confirm: string;
+    answer: (yes: boolean) => void;
+  } | null>(null);
   const [busyFrame, setBusyFrame] = useState<string | null>(null);
   const [readingPair, setReadingPair] = useState(false);
   const [creativeTab, setCreativeTab] = useState<(typeof CREATIVE)[number]>("costume");
@@ -641,8 +658,10 @@ function PostStudio({ postId }: { postId: string }) {
             error: undefined,
             tags: undefined,
             words: undefined,
+            match: undefined,
           });
           void readTags(postId, frame.id);
+          await measureFrame(postId, frame.id);
           return;
         }
         if (status && "error" in status && status.error) {
@@ -732,6 +751,61 @@ function PostStudio({ postId }: { postId: string }) {
     return true;
   }
 
+  function ask(words: { title: string; body: string; keep: string; confirm: string }) {
+    return new Promise<boolean>((resolve) =>
+      setQuestion({
+        ...words,
+        answer: (yes) => {
+          setQuestion(null);
+          resolve(yes);
+        },
+      }),
+    );
+  }
+
+  /** Before anything is spent: is there a reason to think the face won't come out right? */
+  async function faceLooksRight(ids: string[]): Promise<boolean> {
+    setProgress(CHECKING);
+    const reasons: string[] = [];
+    for (const id of ids) {
+      const person = useStudio.getState().personas.find((item) => item.id === id);
+      if (!person || !photosOf(person, "face").length) continue;
+      const reason = await faceWarning(person);
+      if (reason) reasons.push(reason);
+    }
+    if (!reasons.length) return true;
+    return ask({
+      title: "The face may not match",
+      body: `${reasons.join(" ")} Do you want to continue?`,
+      keep: "Don’t shoot",
+      confirm: "Shoot anyway",
+    });
+  }
+
+  /** After a photo below the line, stop before spending on the rest. True means keep going. */
+  async function keepGoing(frameId: string, left: number): Promise<boolean> {
+    if (left <= 0 || stopRequested.current) return true;
+    const frame = useStudio
+      .getState()
+      .posts.find((item) => item.id === postId)
+      ?.frames.find((item) => item.id === frameId);
+    const low = lowMatch(frame?.match, faceLine());
+    if (!low || !frame) return true;
+    const name = useStudio.getState().personas.find((item) => item.id === low.personaId)?.name;
+    return ask({
+      title: "The face doesn’t match well",
+      body: `${name ?? "The model"} came out at ${low.score}% in ${versionName(frame.version)}. Your line is ${faceLine()}%. ${left === 1 ? "One more photo is" : `${left} more photos are`} waiting. Do you want to continue?`,
+      keep: "Stop here",
+      confirm: "Continue",
+    });
+  }
+
+  function isLow(frameId: string): boolean {
+    const live = useStudio.getState().posts.find((item) => item.id === postId);
+    const frame = live?.frames.find((item) => item.id === frameId);
+    return Boolean(lowMatch(frame?.match, faceLine()));
+  }
+
   async function takeSelected() {
     const livePost = useStudio.getState().posts.find((item) => item.id === postId);
     if (!livePost) return;
@@ -764,11 +838,14 @@ function PostStudio({ postId }: { postId: string }) {
     setNotice("");
     stopRequested.current = false;
     try {
+      if (!(await faceLooksRight(ids))) return;
       for (const id of ids) {
         const ready = await ensureReadable(id);
         if (!ready) return;
       }
       let version = nextVersion(livePost.frames);
+      // Ask about a poor match once in a run, not after every photo.
+      let asked = false;
       for (let index = 0; index < chosen.length; index += 1) {
         if (stopRequested.current) break;
         const reference = chosen[index];
@@ -792,6 +869,10 @@ function PostStudio({ postId }: { postId: string }) {
           void navigate({ to: "/posts/$postId", params: { postId }, search: { step: "edit" } });
         }
         await runTake(frame, reference.blobId);
+        if (!asked) {
+          if (!(await keepGoing(frame.id, chosen.length - index - 1))) break;
+          asked = isLow(frame.id);
+        }
       }
       setNotice(stopRequested.current ? "Shoot stopped." : "");
     } finally {
@@ -845,11 +926,14 @@ function PostStudio({ postId }: { postId: string }) {
     setNotice("");
     stopRequested.current = false;
     try {
+      if (!(await faceLooksRight(ids))) return;
       for (const id of ids) {
         const ready = await ensureReadable(id);
         if (!ready) return;
       }
       let version = nextVersion(live.frames);
+      // Ask about a poor match once in a run, not after every photo.
+      let asked = false;
       for (let index = 0; index < total; index += 1) {
         if (stopRequested.current) break;
         setProgress(`Photograph ${index + 1} of ${total}`);
@@ -868,6 +952,10 @@ function PostStudio({ postId }: { postId: string }) {
         version += 1;
         await addFrame(postId, frame);
         await runTake(frame, "");
+        if (!asked) {
+          if (!(await keepGoing(frame.id, total - index - 1))) break;
+          asked = isLow(frame.id);
+        }
       }
       setNotice(stopRequested.current ? "Shoot stopped." : "");
     } finally {
@@ -1150,7 +1238,7 @@ function PostStudio({ postId }: { postId: string }) {
   const go = (next: Step) =>
     void navigate({ to: "/posts/$postId", params: { postId }, search: { step: next } });
 
-  const undoBar = referenceUndo.hidden ? (
+  const undoToast = referenceUndo.hidden ? (
     <UndoBar text="Image removed" onUndo={referenceUndo.undo} />
   ) : cropped ? (
     <UndoBar
@@ -1164,6 +1252,22 @@ function PostStudio({ postId }: { postId: string }) {
   ) : frameUndo.hidden ? (
     <UndoBar text="Photo removed" onUndo={frameUndo.undo} />
   ) : null;
+  const undoBar = (
+    <>
+      {undoToast}
+      {question ? (
+        <ConfirmBox
+          calm
+          title={question.title}
+          body={question.body}
+          keep={question.keep}
+          confirm={question.confirm}
+          onKeep={() => question.answer(false)}
+          onConfirm={() => question.answer(true)}
+        />
+      ) : null}
+    </>
+  );
 
   const messages = (
     <>
@@ -1293,6 +1397,14 @@ function PostStudio({ postId }: { postId: string }) {
                 </section>
 
                 <div className="grid gap-5">
+                  {viewing?.status === "ready" && viewing.blobId ? (
+                    <FaceMatchPanel
+                      key={`${viewing.id}-match`}
+                      frame={viewing}
+                      people={pickedPeople}
+                      onMeasure={() => measureFrame(postId, viewing.id)}
+                    />
+                  ) : null}
                   {viewing ? (
                     <FrameTools
                       key={viewing.id}
@@ -1619,7 +1731,7 @@ function PostStudio({ postId }: { postId: string }) {
                       <span className="block px-2.5 py-2">
                         <span className="block truncate text-sm font-semibold">{item.name}</span>
                         <span className="block truncate text-xs text-muted">
-                          {personStatus(item)}
+                          {personStatus(item, measuredFace(item, posts))}
                         </span>
                       </span>
                     </button>
@@ -1934,8 +2046,8 @@ function PostStudio({ postId }: { postId: string }) {
       <div className="sticky bottom-[calc(72px+env(safe-area-inset-bottom))] z-10 -mx-[18px] -mb-8 mt-6 grid gap-2 border-t border-line bg-card px-[18px] py-3 md:bottom-0 md:mx-0 md:mb-0 md:rounded-t-lg md:border-x md:px-4 lg:[&>button]:w-96 lg:[&>button]:justify-self-end">
         {messages}
         {takingNow ? (
-          <Button full onClick={() => go("edit")}>
-            {progress || "Shooting"}. See it in Edit
+          <Button full disabled={progress === CHECKING} onClick={() => go("edit")}>
+            {progress === CHECKING ? progress : `${progress || "Shooting"}. See it in Edit`}
           </Button>
         ) : (
           <Button
@@ -1951,6 +2063,14 @@ function PostStudio({ postId }: { postId: string }) {
             {references.length && personaIds.length ? <ArrowIcon /> : null}
           </Button>
         )}
+        {!takingNow &&
+        chosenCount > 1 &&
+        pickedPeople.some((person) => !measuredFace(person, posts)) ? (
+          <p className="text-[13px] leading-[18px] text-muted lg:w-96 lg:justify-self-end">
+            The first photo’s face is measured. If it’s below your line, you’re asked before the
+            rest are made.
+          </p>
+        ) : null}
         <div className="empty:hidden lg:w-96 lg:justify-self-end">
           <LeftToday />
         </div>
@@ -2122,6 +2242,72 @@ function FramePicture({ frame, label }: { frame: Frame; label: string }) {
     <div className="flex min-h-64 w-full items-center justify-center bg-paper-2 px-6 text-center text-sm font-semibold leading-5 text-danger">
       {frame.error || "This photo didn’t come back."}
     </div>
+  );
+}
+
+/** How closely the face in this photo matches the model's own photos. */
+function FaceMatchPanel({
+  frame,
+  people,
+  onMeasure,
+}: {
+  frame: Frame;
+  people: Persona[];
+  onMeasure: () => Promise<unknown>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const line = faceLine();
+  const match = frame.match;
+  const low = lowMatch(match, line);
+  if (!match && !people.length) return null;
+  return (
+    <Panel>
+      <h2 className="text-base font-semibold leading-5">Face match</h2>
+      {match ? (
+        <ul className="mt-1.5 grid gap-1.5">
+          {match.map((item) => (
+            <li key={item.personaId} className="flex items-baseline justify-between gap-3">
+              <span className="min-w-0 truncate text-sm text-ink-soft">
+                {people.find((person) => person.id === item.personaId)?.name ?? "Model"}
+              </span>
+              {item.score === null ? (
+                <span className="text-[13px] text-muted">Face not clear enough to measure</span>
+              ) : (
+                <span className="text-[22px] font-bold leading-7 tabular-nums">{item.score}%</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Button
+          className="mt-3"
+          full
+          variant="secondary"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            setFailed(false);
+            void onMeasure().then((done) => {
+              setBusy(false);
+              setFailed(!done);
+            });
+          }}
+        >
+          {busy ? "Measuring" : "Measure the face"}
+        </Button>
+      )}
+      <p
+        role={low || failed ? "alert" : undefined}
+        className={`mt-1.5 text-[13px] leading-[18px] ${low || failed ? "font-semibold text-danger" : "text-muted"}`}
+      >
+        {failed
+          ? "The face check didn’t load. Try again."
+          : low
+            ? `Below your ${line}% line. The face may not look like them. Shoot it again, or keep it if you’re happy.`
+            : "Measured against every face photo of the model, on this device."}
+      </p>
+    </Panel>
   );
 }
 

@@ -7,7 +7,8 @@ import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextField } from "@/components/ui/field";
 import { useStudio } from "@/lib/take/store";
-import { coverBlobId, matchReport, photosOf, type Persona } from "@/lib/take/types";
+import { measuredFace } from "@/lib/take/likeness";
+import { coverBlobId, photosOf, type Persona } from "@/lib/take/types";
 
 export const Route = createFileRoute("/people/")({
   component: PeoplePage,
@@ -26,6 +27,7 @@ function PeoplePage() {
   const navigate = useNavigate();
   const ready = useStudio((state) => state.ready);
   const personas = useStudio((state) => state.personas);
+  const posts = useStudio((state) => state.posts);
   const createPersona = useStudio((state) => state.createPersona);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
@@ -72,7 +74,7 @@ function PeoplePage() {
       ) : null}
       <ul className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
         {personas.map((persona) => {
-          const report = matchReport(persona);
+          const measured = measuredFace(persona, posts);
           return (
             <li key={persona.id}>
               <Link
@@ -92,9 +94,9 @@ function PeoplePage() {
                   <span className="block truncate text-[13px] leading-[18px] text-muted">
                     {summary(persona)}
                   </span>
-                  {persona.photos.length ? (
+                  {photosOf(persona, "face").length ? (
                     <span className="mt-1 block truncate text-xs font-semibold leading-4 text-muted">
-                      LIKENESS: FACE {report.face}% · BODY {report.body}%
+                      {measured ? `Face match ${measured.score}%` : "Face not measured yet"}
                     </span>
                   ) : null}
                 </span>

@@ -302,6 +302,14 @@ export type ReferenceImage = {
   selected: boolean;
 };
 
+export type FaceMatch = {
+  personaId: string;
+  /** The face photos it was measured against, from `faceKey`. */
+  key: string;
+  /** 0 to 100, or null when the face isn't clear enough in the picture to compare. */
+  score: number | null;
+};
+
 export type FrameStatus = "taking" | "ready" | "error";
 
 export type Frame = {
@@ -319,6 +327,8 @@ export type Frame = {
   fromFrameId?: string;
   /** False leaves this photograph out of the post. Missing means it goes in. */
   keep?: boolean;
+  /** How closely each model's face matches their own photos. Missing until it is measured. */
+  match?: FaceMatch[];
   /** What is in the picture, for Gallery search and filters. Missing until it is read. */
   tags?: string[];
   /** More words for the same things, for search only. */
@@ -531,14 +541,9 @@ export function slugName(value: string): string {
   return slug || "person";
 }
 
-export type MatchReport = {
-  face: number;
-  body: number;
-  faceLabel: string;
-  bodyLabel: string;
+export type PhotoTips = {
   faceTips: string[];
   bodyTips: string[];
-  stale: boolean;
 };
 
 export function photoKey(persona: Persona): string {
@@ -557,13 +562,6 @@ export function stampConfidence(analysis: Analysis, persona: Persona): Analysis 
   };
 }
 
-function scoreBand(score: number): string {
-  if (score >= 85) return "Strong";
-  if (score >= 70) return "Good";
-  if (score >= 40) return "Fair";
-  return "Low";
-}
-
 function uniqueTips(tips: string[]): string[] {
   const seen = new Set<string>();
   const kept: string[] = [];
@@ -578,71 +576,25 @@ function uniqueTips(tips: string[]): string[] {
   return kept;
 }
 
-function clampScore(score: number): number {
-  return Math.max(0, Math.min(100, Math.round(score)));
-}
-
-export function matchReport(persona: Persona): MatchReport {
+/** What to add or retake. The face score itself is measured, in likeness.ts. */
+export function photoTips(persona: Persona): PhotoTips {
   const faces = photosOf(persona, "face");
   const bodies = photosOf(persona, "body");
-  const mainMarked = faces.some((photo) => photo.id === persona.coverPhotoId);
-  let face = 0;
   const faceTips: string[] = [];
-  if (!faces.length) {
-    faceTips.push("Add a clear front-facing face photo in daylight.");
-  } else if (faces.length === 1) {
-    face = 32;
-    faceTips.push("One angle only. A turned head will not stay this face. Add a three-quarter and the other side.");
-  } else if (faces.length === 2) {
-    face = 64;
-    faceTips.push("Two angles. Add one from the other side for a high likeness score.");
-  } else if (faces.length === 3) {
-    face = 86;
-    faceTips.push("Three angles. Likeness can hold when the head turns.");
-  } else {
-    face = 96;
-    faceTips.push("Four or more angles. High likeness across turns.");
-  }
-  if (faces.length && !mainMarked) faceTips.push("Mark the sharpest front face as Main.");
-
-  let body = 0;
   const bodyTips: string[] = [];
-  if (!bodies.length) {
-    body = faces.length ? 12 : 0;
-    bodyTips.push("Add a clothed full-length photo, head to feet.");
-  } else {
-    body += 40;
-    if (bodies.length === 1) bodyTips.push("Add a second body photo from the side or three-quarter.");
-    else body += 22;
-    if (bodies.length < 3) bodyTips.push("Add one photo standing straight, in even light, fully clothed.");
-    else body += 13;
-  }
+  if (!faces.length) faceTips.push("Add a clear front-facing face photo in daylight.");
+  if (!bodies.length) bodyTips.push("Add a clothed full-length photo, head to feet.");
+  else if (bodies.length === 1)
+    bodyTips.push("Add a second body photo from the side or three-quarter.");
+  else if (bodies.length === 2)
+    bodyTips.push("Add one photo standing straight, in even light, fully clothed.");
 
   const saved = persona.analysis?.confidence ?? null;
-  const stale = Boolean(saved?.photoKey && saved.photoKey !== photoKey(persona));
-  const fresh = Boolean(saved && !stale);
-  if (fresh && saved && faces.length) {
-    face = face * 0.85 + saved.face * 0.15;
-    body = body * 0.4 + saved.body * 0.6;
-    faceTips.push(...saved.faceTips);
-    bodyTips.push(...saved.bodyTips);
-  } else if (!persona.analysis) {
-    faceTips.push("Press Check photos for tips on these exact photos.");
-  } else if (stale) {
-    faceTips.push("Check the photos again. The new ones are not in the score yet.");
-  } else {
-    faceTips.push("Check the photos again to score how clear they are.");
+  if (saved && (!saved.photoKey || saved.photoKey === photoKey(persona))) {
+    if (faces.length) faceTips.push(...saved.faceTips);
+    if (bodies.length) bodyTips.push(...saved.bodyTips);
+  } else if (persona.photos.length) {
+    bodyTips.push("Press Check photos for tips on these exact photos.");
   }
-
-  const faceScore = clampScore(face);
-  const bodyScore = clampScore(body);
-  return {
-    face: faceScore,
-    body: bodyScore,
-    faceLabel: scoreBand(faceScore),
-    bodyLabel: scoreBand(bodyScore),
-    faceTips: uniqueTips(faceTips),
-    bodyTips: uniqueTips(bodyTips),
-    stale,
-  };
+  return { faceTips: uniqueTips(faceTips), bodyTips: uniqueTips(bodyTips) };
 }

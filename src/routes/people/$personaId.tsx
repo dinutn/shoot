@@ -2,6 +2,19 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { ArrowIcon, CrossIcon, NextIcon, CropIcon } from "@/components/take/icons";
+import {
+  checkFaces,
+  FACE_LINES,
+  faceKey,
+  faceLine,
+  measuredFace,
+  measureFrame,
+  setFaceLine,
+  unmeasured,
+  type FaceCheck,
+  type PhotoProblem,
+} from "@/lib/take/likeness";
+import { isSampleSpace } from "@/lib/take/space";
 import { CropScreen } from "@/components/take/crop-image";
 import {
   Choice,
@@ -37,7 +50,7 @@ import {
   VOICE_TONES,
   bodyViewLabel,
   coverBlobId,
-  matchReport,
+  photoTips,
   photosOf,
   pickBodyPhotos,
   stampConfidence,
@@ -405,7 +418,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
       }
       setNotice(
         bodies.length
-          ? "Photos checked. The score and measurements are up to date."
+          ? "Photos checked. The tips and measurements are up to date."
           : "Photos checked. With no body photo, height and weight are a weaker guess.",
       );
     } catch (err) {
@@ -486,7 +499,11 @@ function PersonaEditor({ personaId }: { personaId: string }) {
             />
           </div>
           <div className="mt-5 lg:mt-0">
-            <MatchScore persona={persona} kind={item} />
+            {item === "face" ? <FaceMatch persona={persona} /> : null}
+            <Tips
+              title={item === "face" ? "To get a closer face" : "To get a closer body"}
+              tips={photoTips(persona)[item === "face" ? "faceTips" : "bodyTips"]}
+            />
             <Button
               className="mt-3"
               full
@@ -640,18 +657,9 @@ function PersonaEditor({ personaId }: { personaId: string }) {
 
       <div className="grid gap-5 lg:grid-cols-2 lg:items-start lg:gap-8">
         <section>
-          <Label>Likeness score</Label>
-          <Panel className="grid gap-4">
-            <ScoreMeter
-              label="Face"
-              score={matchReport(persona).face}
-              band={matchReport(persona).faceLabel}
-            />
-            <ScoreMeter
-              label="Body type"
-              score={matchReport(persona).body}
-              band={matchReport(persona).bodyLabel}
-            />
+          <Label>Face match</Label>
+          <Panel>
+            <FaceScore persona={persona} />
           </Panel>
           <Button
             className="mt-2.5"
@@ -1025,60 +1033,192 @@ function PhotoLane({
   );
 }
 
-function MatchScore({ persona, kind }: { persona: Persona; kind: PhotoKind }) {
-  const report = matchReport(persona);
-  const face = kind === "face";
-  const tips = face ? report.faceTips : report.bodyTips;
+function Tips({ title, tips }: { title: string; tips: string[] }) {
+  if (!tips.length) return null;
   return (
-    <section>
-      <Label>Likeness score</Label>
-      <Panel>
-        <ScoreMeter
-          label={face ? "Face" : "Body type"}
-          score={face ? report.face : report.body}
-          band={face ? report.faceLabel : report.bodyLabel}
-        />
-        <p className="mt-2 text-[13px] leading-[18px] text-muted">
-          An estimate of how closely new shoots will match, based on these photos.
-        </p>
-        {tips.length ? (
-          <>
-            <h3 className="mt-3 border-t border-line pt-3 text-sm font-semibold">
-              To raise the score
-            </h3>
-            <ul className="mt-1.5 grid gap-1.5">
-              {tips.map((tip) => (
-                <li key={tip} className="text-[13px] leading-[18px] text-ink-soft">
-                  {tip}
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : null}
-      </Panel>
-    </section>
+    <Panel className="mt-3">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      <ul className="mt-1.5 grid gap-1.5">
+        {tips.map((tip) => (
+          <li key={tip} className="text-[13px] leading-[18px] text-ink-soft">
+            {tip}
+          </li>
+        ))}
+      </ul>
+    </Panel>
   );
 }
 
-function ScoreMeter({ label, score, band }: { label: string; score: number; band: string }) {
+/** The measured score, never an estimate. Without a finished photo there is no number. */
+function FaceScore({ persona }: { persona: Persona }) {
+  const posts = useStudio((state) => state.posts);
+  const measured = measuredFace(persona, posts);
+  if (!measured)
+    return (
+      <>
+        <p className="text-[22px] font-bold leading-7 tracking-tight">Not measured yet</p>
+        <p className="mt-1 text-[13px] leading-[18px] text-muted">
+          The score comes from comparing a finished photo with these face photos. It appears after
+          the first one.
+        </p>
+      </>
+    );
   return (
-    <div>
-      <p className="text-[13px] font-semibold text-muted">{label}</p>
-      <p className="mb-1.5 flex items-baseline gap-2">
-        <span className="text-[28px] font-bold leading-9 tracking-tight">{score}%</span>
-        <span className="text-[15px] font-semibold">{band}</span>
-      </p>
+    <>
+      <p className="mb-1.5 text-[28px] font-bold leading-9 tracking-tight">{measured.score}%</p>
       <div
         className="h-2 overflow-hidden rounded-full bg-line"
         role="meter"
-        aria-label={`${label} likeness`}
-        aria-valuenow={score}
+        aria-label="Face match"
+        aria-valuenow={measured.score}
         aria-valuemin={0}
         aria-valuemax={100}
       >
-        <div className="h-full rounded-full bg-ink" style={{ width: `${score}%` }} />
+        <div className="h-full rounded-full bg-ink" style={{ width: `${measured.score}%` }} />
       </div>
-    </div>
+      <p className="mt-2 text-[13px] leading-[18px] text-muted">
+        Measured on {measured.count === 1 ? "the last photo" : `the last ${measured.count} photos`}{" "}
+        made with these face photos.
+      </p>
+    </>
+  );
+}
+
+const VIEW_WORDS = { front: "front", left: "turned left", right: "turned right" } as const;
+
+function FaceMatch({ persona }: { persona: Persona }) {
+  const posts = useStudio((state) => state.posts);
+  const [line, setLine] = useState(faceLine);
+  const [check, setCheck] = useState<FaceCheck | null>(null);
+  const [state, setState] = useState<"idle" | "checking" | "failed">("idle");
+  const [measuring, setMeasuring] = useState("");
+  const faces = photosOf(persona, "face");
+  const key = faceKey(persona);
+  const waiting = unmeasured(persona, posts);
+
+  useEffect(() => {
+    // A visitor only looks around the sample, so don't download the checker for them.
+    if (!key || isSampleSpace()) return;
+    let live = true;
+    setState("checking");
+    const now = useStudio.getState().personas.find((entry) => entry.id === persona.id);
+    if (!now) return;
+    checkFaces(now)
+      .then((result) => {
+        if (!live) return;
+        setCheck(result);
+        setState("idle");
+      })
+      .catch(() => live && setState("failed"));
+    return () => {
+      live = false;
+    };
+  }, [persona.id, persona.coverPhotoId, key]);
+
+  async function measureAll() {
+    for (const [index, item] of waiting.entries()) {
+      setMeasuring(`Measuring ${index + 1} of ${waiting.length}`);
+      if (!(await measureFrame(item.postId, item.frameId))) {
+        setState("failed");
+        break;
+      }
+    }
+    setMeasuring("");
+  }
+
+  const words = (problem: PhotoProblem) =>
+    problem === "none"
+      ? "No clear face found. Use another photo."
+      : problem === "small"
+        ? "The face is small. Add a closer one."
+        : problem === "two"
+          ? "Two people in it. Crop it to one."
+          : "Looks like a different person from the main photo.";
+  const missing =
+    check && check.usable
+      ? !check.views.includes("front")
+        ? "Add one looking straight at the camera."
+        : check.views.length === 1
+          ? "Add one turned to each side."
+          : check.views.length === 2
+            ? `Add one turned ${check.views.includes("left") ? "right" : "left"}.`
+            : ""
+      : "";
+
+  return (
+    <section>
+      <Label>Face match</Label>
+      <Panel>
+        <FaceScore persona={persona} />
+        {waiting.length ? (
+          <Button
+            className="mt-3"
+            full
+            variant="secondary"
+            disabled={Boolean(measuring)}
+            onClick={() => void measureAll()}
+          >
+            {measuring ||
+              `Measure ${waiting.length === 1 ? "the photo" : `${waiting.length} photos`} already made`}
+          </Button>
+        ) : null}
+        {faces.length ? (
+          <div className="mt-3 border-t border-line pt-3">
+            <h3 className="text-sm font-semibold">These photos</h3>
+            <div role="status" className="mt-1.5 text-[13px] leading-[18px] text-ink-soft">
+              {state === "checking" ? (
+                "Looking at the faces…"
+              ) : state === "failed" ? (
+                "The face check didn’t load. Open this page again to retry."
+              ) : check ? (
+                <ul className="grid gap-1.5">
+                  {faces.map((photo, index) => {
+                    const problem = check.problems.get(photo.id);
+                    return problem ? (
+                      <li key={photo.id} className="font-semibold text-danger">
+                        Photo {index + 1}: {words(problem)}
+                      </li>
+                    ) : null;
+                  })}
+                  {check.usable ? (
+                    <li>
+                      {check.usable === 1
+                        ? "1 clear face"
+                        : `${check.usable} clear faces of the same person`}
+                      : {check.views.map((view) => VIEW_WORDS[view]).join(", ")}.
+                    </li>
+                  ) : null}
+                  {missing ? <li>{missing}</li> : null}
+                </ul>
+              ) : (
+                "They are checked when you sign in."
+              )}
+            </div>
+          </div>
+        ) : null}
+        <div className="mt-3 border-t border-line pt-3">
+          <h3 className="text-sm font-semibold">Warn me below</h3>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {FACE_LINES.map((value) => (
+              <Choice
+                key={value}
+                on={line === value}
+                onClick={() => {
+                  setFaceLine(value);
+                  setLine(value);
+                }}
+              >
+                {value}%
+              </Choice>
+            ))}
+          </div>
+          <p className="mt-2 text-[13px] leading-[18px] text-muted">
+            For all models. A real photo of the same person usually scores 80% or more, and someone
+            else 50% or less.
+          </p>
+        </div>
+      </Panel>
+    </section>
   );
 }
 

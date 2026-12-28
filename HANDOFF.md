@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v87**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v88**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -21,7 +21,18 @@ Shoot lists the saved shoots (`savedAt`) under New shoot: [src/components/take/s
 
 A frame with `keep: false` stays out of the post, the share and the download. Removing a picture waits five seconds for Undo (`useUndo`).
 
-Next stages, not built yet: sending the saved voice’s sound with a clip; studio light setups; product in photo shoots; test photo for the likeness score; Instagram connection; Google Drive.
+Next stages, not built yet: sending the saved voice’s sound with a clip; studio light setups; product in photo shoots; face match for clips; Instagram connection; Google Drive.
+
+## Face match
+
+The face score is measured, never estimated from how many photos there are. Do not bring an estimate back.
+
+- [src/lib/take/face-match.ts](src/lib/take/face-match.ts) runs two small models in the browser with `onnxruntime-web` (an npm package, already in `package.json`): YuNet finds faces and SFace turns each into 128 numbers. The files are in `public/face/` with their licences (MIT and Apache 2.0). About 25 MB is downloaded the first time a face is checked. Nothing is uploaded, no credits are used, and face numbers are kept in memory only.
+- [src/lib/take/likeness.ts](src/lib/take/likeness.ts) holds the scale and the rules. 50% is SFace's published line between two people; 80% is where nearly all real pairs of one person land (300 labelled pairs). Change `SCALE` only with measurements to back it.
+- Before a shoot, `faceWarning` checks the face photos and the middle score of the model's last five photos. If something is wrong it asks before anything is sent to Grok.
+- After each photo, `measureFrame` stores `match` on the frame. If the first photos of a run are below the line, the run stops and asks before the rest are made.
+- If the checker can't load, shooting carries on without a score.
+- The line (75, 80 or 85) is set on a model's Face page and applies to all models.
 
 ## Sign-in and daily limits
 
