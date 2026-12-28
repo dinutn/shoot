@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v81**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v82**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -52,7 +52,7 @@ If a published app can't charge visitors' own credits, tell the owner so and lea
 - Limits per person per day: 20 photos, 3 clips, and 100 small helpers (photo checks, captions, voices). Change them with the server settings `DAILY_PHOTO_LIMIT`, `DAILY_CLIP_LIMIT` and `DAILY_HELP_LIMIT`. The day starts again at midnight, India time.
 - There is no per-day cap. A photo, clip, caption, or voice check is no longer stopped at midnight. Failed requests are still given back.
 - Available credits show in the account and under Shoot when `XAI_MANAGEMENT_KEY` is set. The ordinary `XAI_API_KEY` cannot read the balance. The team id is read from that key, or from `XAI_TEAM_ID`.
-- Save and Delete are on the shoot list and on the Shoot and Edit steps, as well as Post. Delete removes the shoot and its gallery photos. It asks first.
+- A reference opened full screen can be cropped. Drag the box or a corner, then use the crop. The shoot keeps that cut, not the original frame.
 - Each account has its own files in the browser ([src/lib/take/space.ts](src/lib/take/space.ts)). The first account to sign in on a browser keeps the work saved before sign-in existed; other accounts start empty. Name any new browser storage with `spaceName(...)`.
 - Files are matched by the account's email, so Google and X count as two accounts.
 - The files are still only in that browser: they do not follow an account to another device, and they are separated, not encrypted.

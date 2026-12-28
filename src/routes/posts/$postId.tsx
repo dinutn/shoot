@@ -2,6 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { OverrideCard } from "@/components/take/override-card";
+import { CropScreen } from "@/components/take/crop-image";
 import { LightPreview } from "@/components/take/light-preview";
 import {
   ArrowIcon,
@@ -189,6 +190,7 @@ function PostStudio({ postId }: { postId: string }) {
   const patchPersona = useStudio((state) => state.patchPersona);
   const addReferenceBlob = useStudio((state) => state.addReferenceBlob);
   const toggleReference = useStudio((state) => state.toggleReference);
+  const replaceReferenceImage = useStudio((state) => state.replaceReferenceImage);
   const setAllReferences = useStudio((state) => state.setAllReferences);
   const removeReference = useStudio((state) => state.removeReference);
   const addFrame = useStudio((state) => state.addFrame);
@@ -202,6 +204,7 @@ function PostStudio({ postId }: { postId: string }) {
   const createPost = useStudio((state) => state.createPost);
   const [adding, setAdding] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
+  const [cropping, setCropping] = useState(false);
   const referenceUndo = useUndo((id) => removeReference(postId, id));
   const frameUndo = useUndo((id) => removeFrame(postId, id));
   const [link, setLink] = useState(post?.instagramUrl ?? "");
@@ -1878,14 +1881,33 @@ function PostStudio({ postId }: { postId: string }) {
           {linkField}
         </Sheet>
       ) : null}
-      {preview !== null && references[preview] ? (
+      {preview !== null && references[preview] && cropping ? (
+        <CropScreen
+          blobId={references[preview].blobId}
+          onCancel={() => setCropping(false)}
+          onSave={async (blob) => {
+            await replaceReferenceImage(postId, references[preview].id, blob);
+            setCropping(false);
+          }}
+        />
+      ) : null}
+      {preview !== null && references[preview] && !cropping ? (
         <Lightbox
           blobIds={references.map((item) => item.blobId)}
           index={preview}
           label="Reference"
-          onIndex={setPreview}
-          onClose={() => setPreview(null)}
+          onIndex={(index) => {
+            setCropping(false);
+            setPreview(index);
+          }}
+          onClose={() => {
+            setCropping(false);
+            setPreview(null);
+          }}
         >
+          <button type="button" className={lightboxButton} onClick={() => setCropping(true)}>
+            Crop
+          </button>
           <button
             type="button"
             className={lightboxButton}

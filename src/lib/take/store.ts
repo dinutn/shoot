@@ -2,6 +2,7 @@ import { onResume } from "@/lib/take/resume";
 import { useEffect } from "react";
 import { create } from "zustand";
 import * as db from "@/lib/take/db";
+import { releaseBlobUrl } from "@/components/take/blob-image";
 import { fileToJpegBlob } from "@/lib/take/images";
 import { seedSample } from "@/lib/take/sample";
 import { isSampleSpace } from "@/lib/take/space";
@@ -54,6 +55,7 @@ type Studio = {
     remoteUrl?: string,
   ) => Promise<void>;
   toggleReference: (postId: string, referenceId: string) => Promise<void>;
+  replaceReferenceImage: (postId: string, referenceId: string, blob: Blob) => Promise<void>;
   setAllReferences: (postId: string, selected: boolean) => Promise<void>;
   removeReference: (postId: string, referenceId: string) => Promise<void>;
   addFrame: (postId: string, frame: Frame) => Promise<void>;
@@ -441,6 +443,26 @@ export const useStudio = create<Studio>((set, get) => ({
         updatedAt: Date.now(),
       };
       await db.putPost(next);
+      set({ posts: sortByRecent(get().posts.map((post) => (post.id === postId ? next : post))) });
+    }),
+
+  replaceReferenceImage: (postId, referenceId, blob) =>
+    enqueue(async () => {
+      const current = get().posts.find((post) => post.id === postId);
+      const reference = current?.references.find((item) => item.id === referenceId);
+      if (!current || !reference) return;
+      const blobId = crypto.randomUUID();
+      await db.putBlob(blobId, blob);
+      const next: Post = {
+        ...current,
+        references: current.references.map((item) =>
+          item.id === referenceId ? { ...item, blobId } : item,
+        ),
+        updatedAt: Date.now(),
+      };
+      await db.putPost(next);
+      await forgetBlob(reference.blobId);
+      releaseBlobUrl(reference.blobId);
       set({ posts: sortByRecent(get().posts.map((post) => (post.id === postId ? next : post))) });
     }),
 

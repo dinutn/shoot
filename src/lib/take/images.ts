@@ -28,6 +28,47 @@ export async function fileToJpegBlob(file: Blob, maxEdge = 1600, quality = 0.86)
   }
 }
 
+/** Keep the chosen rectangle of a photo. Fractions are of the whole picture. */
+export async function cropImage(
+  blob: Blob,
+  crop: { x: number; y: number; w: number; h: number },
+): Promise<Blob> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(blob);
+  } catch {
+    throw new Error("Couldn’t read that photo. Use a JPEG or PNG.");
+  }
+  try {
+    const x = Math.min(0.98, Math.max(0, crop.x));
+    const y = Math.min(0.98, Math.max(0, crop.y));
+    const w = Math.min(1 - x, Math.max(0.02, crop.w));
+    const h = Math.min(1 - y, Math.max(0.02, crop.h));
+    const sw = Math.max(1, Math.round(bitmap.width * w));
+    const sh = Math.max(1, Math.round(bitmap.height * h));
+    const sx = Math.min(bitmap.width - sw, Math.max(0, Math.round(bitmap.width * x)));
+    const sy = Math.min(bitmap.height - sh, Math.max(0, Math.round(bitmap.height * y)));
+    const scale = Math.min(1, 1600 / Math.max(sw, sh));
+    const width = Math.max(1, Math.round(sw * scale));
+    const height = Math.max(1, Math.round(sh * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Couldn’t crop that photo.");
+    context.drawImage(bitmap, sx, sy, sw, sh, 0, 0, width, height);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (result) => (result ? resolve(result) : reject(new Error("Couldn’t crop that photo."))),
+        "image/jpeg",
+        0.9,
+      );
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
 export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
