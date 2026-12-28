@@ -44,6 +44,7 @@ import {
 
 const ITEMS = ["face", "body", "defaults", "voice", "measurements"] as const;
 type Item = (typeof ITEMS)[number];
+import { errorWords } from "@/lib/take/usage";
 
 export const Route = createFileRoute("/people/$personaId")({
   validateSearch: (search: Record<string, unknown>): { item?: Item } => ({
@@ -53,7 +54,7 @@ export const Route = createFileRoute("/people/$personaId")({
 });
 
 function message(error: unknown): string {
-  return error instanceof Error ? error.message : "Something went wrong.";
+  return errorWords(error);
 }
 
 function PersonaPage() {
@@ -1329,7 +1330,7 @@ function VoiceBox({
         },
       ]);
     } catch (err) {
-      onError(err instanceof Error ? err.message : "That voice didn’t come back.");
+      onError(errorWords(err, "That voice didn’t come back."));
     } finally {
       setMaking(false);
     }

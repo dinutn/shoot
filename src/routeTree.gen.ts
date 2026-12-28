@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as EditRouteImport } from './routes/edit'
 import { Route as GalleryRouteImport } from './routes/gallery'
+import { Route as LoginRouteImport } from './routes/login'
 import { Route as PostRouteImport } from './routes/post'
 import { Route as ShootRouteImport } from './routes/shoot'
 import { Route as VideoRouteImport } from './routes/video'
@@ -19,6 +20,7 @@ import { Route as PeopleIndexRouteImport } from './routes/people/index'
 import { Route as PeoplePersonaIdRouteImport } from './routes/people/$personaId'
 import { Route as PostsIndexRouteImport } from './routes/posts/index'
 import { Route as PostsPostIdRouteImport } from './routes/posts/$postId'
+import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -33,6 +35,11 @@ const EditRoute = EditRouteImport.update({
 const GalleryRoute = GalleryRouteImport.update({
   id: '/gallery',
   path: '/gallery',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PostRoute = PostRouteImport.update({
@@ -70,11 +77,17 @@ const PostsPostIdRoute = PostsPostIdRouteImport.update({
   path: '/posts/$postId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
+  id: '/api/auth/$',
+  path: '/api/auth/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/edit': typeof EditRoute
   '/gallery': typeof GalleryRoute
+  '/login': typeof LoginRoute
   '/post': typeof PostRoute
   '/shoot': typeof ShootRoute
   '/video': typeof VideoRoute
@@ -82,11 +95,13 @@ export interface FileRoutesByFullPath {
   '/posts/$postId': typeof PostsPostIdRoute
   '/people/': typeof PeopleIndexRoute
   '/posts/': typeof PostsIndexRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/edit': typeof EditRoute
   '/gallery': typeof GalleryRoute
+  '/login': typeof LoginRoute
   '/post': typeof PostRoute
   '/shoot': typeof ShootRoute
   '/video': typeof VideoRoute
@@ -94,12 +109,14 @@ export interface FileRoutesByTo {
   '/posts/$postId': typeof PostsPostIdRoute
   '/people': typeof PeopleIndexRoute
   '/posts': typeof PostsIndexRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/edit': typeof EditRoute
   '/gallery': typeof GalleryRoute
+  '/login': typeof LoginRoute
   '/post': typeof PostRoute
   '/shoot': typeof ShootRoute
   '/video': typeof VideoRoute
@@ -107,6 +124,7 @@ export interface FileRoutesById {
   '/posts/$postId': typeof PostsPostIdRoute
   '/people/': typeof PeopleIndexRoute
   '/posts/': typeof PostsIndexRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -114,6 +132,7 @@ export interface FileRouteTypes {
     | '/'
     | '/edit'
     | '/gallery'
+    | '/login'
     | '/post'
     | '/shoot'
     | '/video'
@@ -121,11 +140,13 @@ export interface FileRouteTypes {
     | '/posts/$postId'
     | '/people/'
     | '/posts/'
+    | '/api/auth/$'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/edit'
     | '/gallery'
+    | '/login'
     | '/post'
     | '/shoot'
     | '/video'
@@ -133,11 +154,13 @@ export interface FileRouteTypes {
     | '/posts/$postId'
     | '/people'
     | '/posts'
+    | '/api/auth/$'
   id:
     | '__root__'
     | '/'
     | '/edit'
     | '/gallery'
+    | '/login'
     | '/post'
     | '/shoot'
     | '/video'
@@ -145,12 +168,14 @@ export interface FileRouteTypes {
     | '/posts/$postId'
     | '/people/'
     | '/posts/'
+    | '/api/auth/$'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   EditRoute: typeof EditRoute
   GalleryRoute: typeof GalleryRoute
+  LoginRoute: typeof LoginRoute
   PostRoute: typeof PostRoute
   ShootRoute: typeof ShootRoute
   VideoRoute: typeof VideoRoute
@@ -158,6 +183,7 @@ export interface RootRouteChildren {
   PostsPostIdRoute: typeof PostsPostIdRoute
   PeopleIndexRoute: typeof PeopleIndexRoute
   PostsIndexRoute: typeof PostsIndexRoute
+  ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -181,6 +207,13 @@ declare module '@tanstack/react-router' {
       path: '/gallery'
       fullPath: '/gallery'
       preLoaderRoute: typeof GalleryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/post': {
@@ -232,6 +265,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PostsPostIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/auth/$': {
+      id: '/api/auth/$'
+      path: '/api/auth/$'
+      fullPath: '/api/auth/$'
+      preLoaderRoute: typeof ApiAuthSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -239,6 +279,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   EditRoute: EditRoute,
   GalleryRoute: GalleryRoute,
+  LoginRoute: LoginRoute,
   PostRoute: PostRoute,
   ShootRoute: ShootRoute,
   VideoRoute: VideoRoute,
@@ -246,6 +287,7 @@ const rootRouteChildren: RootRouteChildren = {
   PostsPostIdRoute: PostsPostIdRoute,
   PeopleIndexRoute: PeopleIndexRoute,
   PostsIndexRoute: PostsIndexRoute,
+  ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

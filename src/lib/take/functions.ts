@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import jpegJs from "jpeg-js";
+import { authMiddleware } from "@/lib/auth/middleware";
 import { parseGrokPost, grokPostTarget, isGrokImageUrl, scrapeGrokImages } from "@/lib/take/grok-link";
 import {
   captionFromDescription,
@@ -220,6 +221,7 @@ async function imageJsonToDataUrl(json: unknown): Promise<string> {
 }
 
 export const fetchInstagram = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object" || typeof (input as { url?: unknown }).url !== "string") {
       throw new Error("Paste a link first.");
@@ -286,6 +288,7 @@ export const fetchInstagram = createServerFn({ method: "POST" })
   });
 
 export const pullImage = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object" || typeof (input as { url?: unknown }).url !== "string") {
       throw new Error("Missing image.");
@@ -303,6 +306,7 @@ export const pullImage = createServerFn({ method: "POST" })
   });
 
 export const pullPublicImage = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object" || typeof (input as { url?: unknown }).url !== "string") {
       throw new Error("Missing image.");
@@ -320,6 +324,7 @@ export const pullPublicImage = createServerFn({ method: "POST" })
   });
 
 export const readGrokImagine = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object" || typeof (input as { url?: unknown }).url !== "string") {
       throw new Error("Paste a Grok Imagine link.");
@@ -424,6 +429,7 @@ function emptyAnalysis(reason: string): Analysis {
 }
 
 export const drawBodyFigure = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Add a body photo first.");
     const record = input as { images?: unknown; views?: unknown; sizes?: unknown };
@@ -438,7 +444,10 @@ export const drawBodyFigure = createServerFn({ method: "POST" })
     const sizes = typeof record.sizes === "string" ? record.sizes.trim().slice(0, 500) : "";
     return { images, views, sizes };
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { charge } = await import("@/lib/take/usage.server");
+    const allowed = await charge(context.userId, "help");
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
     const named = data.images
       .map((_, index) => {
         const view = data.views[index] || "body";
@@ -458,6 +467,7 @@ export const drawBodyFigure = createServerFn({ method: "POST" })
   });
 
 export const analyzePersona = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Add a photo first.");
     const record = input as { images?: unknown; faceCount?: unknown; note?: unknown; views?: unknown };
@@ -470,7 +480,10 @@ export const analyzePersona = createServerFn({ method: "POST" })
       : [];
     return { images, faceCount, note, views };
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { charge } = await import("@/lib/take/usage.server");
+    const allowed = await charge(context.userId, "help");
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
     const result = await xai(
       "/chat/completions",
       {
@@ -556,6 +569,7 @@ export const analyzePersona = createServerFn({ method: "POST" })
   });
 
 export const draftCaption = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Nothing to caption.");
     const record = input as { name?: unknown; brief?: unknown; source?: unknown };
@@ -565,7 +579,10 @@ export const draftCaption = createServerFn({ method: "POST" })
       source: typeof record.source === "string" ? record.source.trim().slice(0, 1200) : "",
     };
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { charge } = await import("@/lib/take/usage.server");
+    const allowed = await charge(context.userId, "help");
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
     const result = await xai(
       "/chat/completions",
       {
@@ -1213,6 +1230,11 @@ type ShootJob =
 
 const shootJobs: Map<string, ShootJob> = ((globalThis as { __takeJobs?: Map<string, ShootJob> }).__takeJobs ??= new Map());
 
+/** A job belongs to the person who started it, whatever id the browser sends. */
+function jobKey(userId: string, jobId: string): string {
+  return `${userId}:${jobId}`;
+}
+
 function pruneShootJobs() {
   const cutoff = Date.now() - 30 * 60 * 1000;
   for (const [id, job] of shootJobs) {
@@ -1221,13 +1243,17 @@ function pruneShootJobs() {
 }
 
 export const suggestInteractions = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Nothing to read.");
     const url = (input as { sceneDataUrl?: unknown }).sceneDataUrl;
     if (typeof url !== "string" || !url.trim()) throw new Error("Choose a reference.");
     return { sceneDataUrl: assertDataUrl(url, "The main reference") };
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { charge } = await import("@/lib/take/usage.server");
+    const allowed = await charge(context.userId, "help");
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
     const result = await xai(
       "/chat/completions",
       {
@@ -1266,57 +1292,75 @@ export const suggestInteractions = createServerFn({ method: "POST" })
   });
 
 export const beginTake = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(validateTake)
-  .handler(({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { charge, refund } = await import("@/lib/take/usage.server");
     pruneShootJobs();
     const jobId = data.jobId || crypto.randomUUID();
-    const existing = shootJobs.get(jobId);
+    const key = jobKey(context.userId, jobId);
+    let existing = shootJobs.get(key);
+    if (!existing) {
+      const allowed = await charge(context.userId, "photo", jobId);
+      if (!allowed.ok) return { ok: false as const, error: allowed.error };
+      // Stop, or a second start, may have landed while the count was saved.
+      existing = shootJobs.get(key);
+    }
     if (existing?.status === "stopped") return { ok: true as const, jobId, stopped: true as const };
     if (existing?.status === "running" || existing?.status === "ready") return { ok: true as const, jobId };
-    shootJobs.set(jobId, { status: "running", at: Date.now() });
+    if (existing?.status === "error") {
+      const allowed = await charge(context.userId, "photo", jobId);
+      if (!allowed.ok) return { ok: false as const, error: allowed.error };
+    }
+    shootJobs.set(key, { status: "running", at: Date.now() });
     const input = data;
     setTimeout(() => {
       void renderTake(input)
-        .then((result) => {
-          if (shootJobs.get(jobId)?.status === "stopped") return;
+        .then(async (result) => {
+          if (!result.ok) await refund(context.userId, jobId).catch(() => undefined);
+          if (shootJobs.get(key)?.status === "stopped") return;
           shootJobs.set(
-            jobId,
+            key,
             result.ok
               ? { status: "ready", dataUrl: result.dataUrl, at: Date.now() }
               : { status: "error", error: result.error, at: Date.now() },
           );
         })
-        .catch((error: unknown) => {
-          if (shootJobs.get(jobId)?.status === "stopped") return;
-          shootJobs.set(jobId, { status: "error", error: coded("FAIL", errorMessage(error, "The shoot didn’t come back.")), at: Date.now() });
+        .catch(async (error: unknown) => {
+          await refund(context.userId, jobId).catch(() => undefined);
+          if (shootJobs.get(key)?.status === "stopped") return;
+          shootJobs.set(key, { status: "error", error: coded("FAIL", errorMessage(error, "The shoot didn’t come back.")), at: Date.now() });
         });
     }, 0);
     return { ok: true as const, jobId };
   });
 
 export const stopTake = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object" || typeof (input as { jobId?: unknown }).jobId !== "string") {
       throw new Error("Missing shoot.");
     }
     return { jobId: (input as { jobId: string }).jobId };
   })
-  .handler(({ data }) => {
-    const current = shootJobs.get(data.jobId);
+  .handler(({ data, context }) => {
+    const key = jobKey(context.userId, data.jobId);
+    const current = shootJobs.get(key);
     if (current?.status === "ready") return { ok: true as const };
-    shootJobs.set(data.jobId, { status: "stopped", at: Date.now() });
+    shootJobs.set(key, { status: "stopped", at: Date.now() });
     return { ok: true as const };
   });
 
 export const readTake = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object" || typeof (input as { jobId?: unknown }).jobId !== "string") {
       throw new Error("Missing shoot.");
     }
     return { jobId: (input as { jobId: string }).jobId };
   })
-  .handler(({ data }) => {
-    const job = shootJobs.get(data.jobId);
+  .handler(({ data, context }) => {
+    const job = shootJobs.get(jobKey(context.userId, data.jobId));
     if (!job) return { missing: true as const };
     if (job.status === "running") return { status: "running" as const };
     if (job.status === "stopped") return { status: "stopped" as const };
@@ -1359,12 +1403,13 @@ async function downloadVideo(url: string): Promise<string> {
   const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
   if (!response.ok) throw new Error("Couldn’t download the video.");
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > 14_000_000) throw new Error("That video is too large to keep on this phone.");
+  if (bytes.byteLength > 14_000_000) throw new Error("That video is too large to keep on this device.");
   const mime = (response.headers.get("content-type") ?? "video/mp4").split(";")[0] || "video/mp4";
   return bytesToDataUrl(bytes, mime.startsWith("video/") ? mime : "video/mp4");
 }
 
 export const beginClip = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Missing clip.");
     const record = input as { prompt?: unknown; image?: unknown; end?: unknown; duration?: unknown; references?: unknown };
@@ -1382,7 +1427,11 @@ export const beginClip = createServerFn({ method: "POST" })
     const duration = record.duration === 10 ? 10 : 6;
     return { prompt, image, end, duration, references };
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { charge, fileClip, refund } = await import("@/lib/take/usage.server");
+    const entry = crypto.randomUUID();
+    const allowed = await charge(context.userId, "clip", entry);
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
     const base = {
       prompt: data.prompt,
       duration: data.duration,
@@ -1408,13 +1457,21 @@ export const beginClip = createServerFn({ method: "POST" })
         60_000,
       );
     }
-    if (!result.ok) return { ok: false as const, error: result.error };
+    if (!result.ok) {
+      await refund(context.userId, entry);
+      return { ok: false as const, error: result.error };
+    }
     const requestId = requestIdOf(result.json);
-    if (!requestId) return { ok: false as const, error: coded("FAIL", "The video service didn’t start.") };
+    if (!requestId) {
+      await refund(context.userId, entry);
+      return { ok: false as const, error: coded("FAIL", "The video service didn’t start.") };
+    }
+    await fileClip(context.userId, entry, requestId);
     return { ok: true as const, requestId };
   });
 
 export const editClip = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Missing clip.");
     const record = input as { prompt?: unknown; video?: unknown };
@@ -1425,7 +1482,11 @@ export const editClip = createServerFn({ method: "POST" })
     if (video.length > 12_000_000) throw new Error("That clip is too long to edit. Use a clip of about 8 seconds.");
     return { prompt, video };
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { charge, fileClip, refund } = await import("@/lib/take/usage.server");
+    const entry = crypto.randomUUID();
+    const allowed = await charge(context.userId, "clip", entry);
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
     const payload = {
       prompt: `${data.prompt} Change only what this asks. Keep the same person, face, body, and everything else.`,
       video: { url: data.video },
@@ -1434,20 +1495,32 @@ export const editClip = createServerFn({ method: "POST" })
     if (!result.ok && /model/i.test(result.error)) {
       result = await xai("/videos/edits", { model: "grok-imagine-video-1.5", ...payload }, 60_000);
     }
-    if (!result.ok) return { ok: false as const, error: result.error };
+    if (!result.ok) {
+      await refund(context.userId, entry);
+      return { ok: false as const, error: result.error };
+    }
     const requestId = requestIdOf(result.json);
-    if (!requestId) return { ok: false as const, error: coded("FAIL", "The edit didn’t start.") };
+    if (!requestId) {
+      await refund(context.userId, entry);
+      return { ok: false as const, error: coded("FAIL", "The edit didn’t start.") };
+    }
+    await fileClip(context.userId, entry, requestId);
     return { ok: true as const, requestId };
   });
 
 export const readClip = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object" || typeof (input as { requestId?: unknown }).requestId !== "string") {
       throw new Error("Missing clip.");
     }
     return { requestId: (input as { requestId: string }).requestId };
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { ownsClip, refund } = await import("@/lib/take/usage.server");
+    if (!(await ownsClip(context.userId, data.requestId))) {
+      return { ok: false as const, error: "That clip isn’t in this account." };
+    }
     const result = await xaiGet(`/videos/${encodeURIComponent(data.requestId)}`);
     if (!result.ok) return { ok: false as const, error: result.error };
     const record = result.json as {
@@ -1457,6 +1530,7 @@ export const readClip = createServerFn({ method: "POST" })
     };
     const status = (record?.status ?? "").toLowerCase();
     if (status === "failed" || status === "expired") {
+      await refund(context.userId, `clip:${data.requestId}`);
       const reason = typeof record.error === "string" ? record.error : record.error?.message;
       return { ok: false as const, error: coded("FAIL", reason || "The video didn’t finish.") };
     }
@@ -1483,6 +1557,7 @@ const TONE_LINE: Record<string, string> = {
 };
 
 export const speakVoice = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Missing voice.");
     const record = input as { voice?: unknown; tone?: unknown };
@@ -1491,7 +1566,10 @@ export const speakVoice = createServerFn({ method: "POST" })
     if (!voice) throw new Error("Choose a voice.");
     return { voice, tone };
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const { charge } = await import("@/lib/take/usage.server");
+    const allowed = await charge(context.userId, "help");
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
     const apiKey = process.env.XAI_API_KEY;
     if (!apiKey) return { ok: false as const, error: coded("KEY", "Voice isn’t available in this preview yet.") };
     const body = {
@@ -1523,4 +1601,11 @@ export const speakVoice = createServerFn({ method: "POST" })
     } catch (error) {
       return { ok: false as const, error: coded("NET", errorMessage(error, "The voice service didn’t respond.")) };
     }
+  });
+
+export const readUsage = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const { usageToday } = await import("@/lib/take/usage.server");
+    return usageToday(context.userId);
   });

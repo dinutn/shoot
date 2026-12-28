@@ -1,6 +1,7 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { HTMLAttributes, ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { AccountButton, LoginScreen } from "@/components/take/account";
 import {
   BackIcon,
   DeskIcon,
@@ -13,7 +14,7 @@ import {
 import { currentShootId, readStep, useCurrentShoot, type Step } from "@/lib/take/current";
 import { onResume } from "@/lib/take/resume";
 import { useDesk, useStudio } from "@/lib/take/store";
-import { APP_VERSION } from "@/lib/take/version";
+import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { cn } from "@/lib/utils";
 
 const TABS = [
@@ -69,6 +70,13 @@ function TabLink({
 export function Shell({ children }: { children: ReactNode }) {
   useDesk();
   const active = useActiveTab();
+  const path = useRouterState({ select: (state) => state.location.pathname });
+  const { user, isPending } = useCurrentUserState();
+  // Once someone is in, a lost session must not unmount a running shoot. The
+  // header offers Sign in again, and signing out reloads the page.
+  const entered = useRef(false);
+  if (user) entered.current = true;
+  const inside = entered.current && path !== "/login";
   const [awake, setAwake] = useState(0);
   useEffect(() => onResume(() => setAwake((value) => value + 1)), []);
   return (
@@ -81,55 +89,69 @@ export function Shell({ children }: { children: ReactNode }) {
               AI PHOTOGRAPHY / CONTENT
             </span>
           </Link>
-          <nav className="hidden items-center gap-1 md:flex" aria-label="Main">
-            {TABS.map((tab) => (
-              <TabLink
-                key={tab.id}
-                id={tab.id}
-                current={active === tab.id}
-                className={cn(
-                  "flex min-h-11 items-center rounded-md px-3 text-sm font-semibold",
-                  active === tab.id
-                    ? "bg-ink text-card"
-                    : "text-muted hover:bg-paper-2 hover:text-ink",
-                )}
-              >
-                {tab.label}
-              </TabLink>
-            ))}
-          </nav>
-          <span className="text-xs font-medium text-muted md:hidden">{APP_VERSION}</span>
+          <div className="flex items-center gap-3">
+            {inside ? (
+              <nav className="hidden items-center gap-1 md:flex" aria-label="Main">
+                {TABS.map((tab) => (
+                  <TabLink
+                    key={tab.id}
+                    id={tab.id}
+                    current={active === tab.id}
+                    className={cn(
+                      "flex min-h-11 items-center rounded-md px-3 text-sm font-semibold",
+                      active === tab.id
+                        ? "bg-ink text-card"
+                        : "text-muted hover:bg-paper-2 hover:text-ink",
+                    )}
+                  >
+                    {tab.label}
+                  </TabLink>
+                ))}
+              </nav>
+            ) : null}
+            {inside ? <AccountButton /> : null}
+          </div>
         </div>
       </header>
       <div className="mx-auto max-w-xl px-[18px] pb-32 pt-6 md:max-w-5xl md:px-5 md:pb-16 md:pt-9">
-        {children}
+        {inside || path === "/login" ? (
+          children
+        ) : isPending ? (
+          <p className="text-sm text-muted">Opening your desk…</p>
+        ) : (
+          <LoginScreen />
+        )}
       </div>
-      <nav
-        className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-card pb-[env(safe-area-inset-bottom)] md:hidden"
-        aria-label="Main"
-      >
-        <div className="mx-auto grid h-[72px] max-w-xl grid-cols-6 px-1">
-          {TABS.map((tab) => {
-            const on = active === tab.id;
-            const Icon = tab.icon;
-            return (
-              <TabLink
-                key={tab.id}
-                id={tab.id}
-                current={on}
-                className={cn(
-                  "relative flex flex-col items-center gap-1 pt-2.5 text-xs",
-                  on ? "font-bold text-ink" : "font-medium text-muted hover:text-ink",
-                )}
-              >
-                {on ? <span className="absolute -top-0.5 h-[3px] w-7 rounded-full bg-ink" /> : null}
-                <Icon on={on} />
-                {tab.label}
-              </TabLink>
-            );
-          })}
-        </div>
-      </nav>
+      {inside ? (
+        <nav
+          className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-card pb-[env(safe-area-inset-bottom)] md:hidden"
+          aria-label="Main"
+        >
+          <div className="mx-auto grid h-[72px] max-w-xl grid-cols-6 px-1">
+            {TABS.map((tab) => {
+              const on = active === tab.id;
+              const Icon = tab.icon;
+              return (
+                <TabLink
+                  key={tab.id}
+                  id={tab.id}
+                  current={on}
+                  className={cn(
+                    "relative flex flex-col items-center gap-1 pt-2.5 text-xs",
+                    on ? "font-bold text-ink" : "font-medium text-muted hover:text-ink",
+                  )}
+                >
+                  {on ? (
+                    <span className="absolute -top-0.5 h-[3px] w-7 rounded-full bg-ink" />
+                  ) : null}
+                  <Icon on={on} />
+                  {tab.label}
+                </TabLink>
+              );
+            })}
+          </div>
+        </nav>
+      ) : null}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import { loadClips, saveClips, type Clip } from "@/lib/take/clips";
 import { blobToDataUrl, downloadBlob } from "@/lib/take/images";
 import { useStudio } from "@/lib/take/store";
 import { nextVersion } from "@/lib/take/types";
+import { errorWords, refreshUsage } from "@/lib/take/usage";
 
 export const Route = createFileRoute("/gallery")({
   component: GalleryPage,
@@ -139,7 +140,7 @@ function GalleryPage() {
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(err instanceof Error ? err.message : "Couldn’t share the selection.");
+      setError(errorWords(err, "Couldn’t share the selection."));
       return;
     }
     setError("This device can’t share these. Download them and add them there.");
@@ -205,7 +206,7 @@ function GalleryPage() {
       setOpen(null);
       setNotice("The new version is being made. You can watch it under Shoot, Video.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The edit didn’t start.");
+      setError(errorWords(err, "The edit didn’t start."));
     } finally {
       setEditing(false);
     }

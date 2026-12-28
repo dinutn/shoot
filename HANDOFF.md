@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v73**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v74**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -21,6 +21,17 @@ A frame with `keep: false` stays out of the post, the share and the download. Re
 
 Next stages, not built yet: shot-by-shot editor with a tone, seconds and product switch per shot; 1 to 15 second clips; sending the saved voice’s sound with a clip; studio light setups; product in photo shoots; test photo for the likeness score; gallery search, filters and favourites; Instagram connection; Google Drive.
 
+## Sign-in and daily limits
+
+Sign-in is **on** (Google or X through the prewired auth in `src/lib/auth`; people who open the app from Grok are already signed in). It says who someone is. It does not bring their Grok credits: every xAI call still spends the owner's allowance through `XAI_API_KEY`.
+
+- In the workspace, set `VITE_AUTH_ENABLED` to `"true"` in `.grok/app-env.json`. That file is not in git.
+- The app now needs a database: `migrations/0001_auth.sql` (accounts) and `migrations/0002_daily_usage.sql` (counts). They apply on build when `DATABASE_URL` is set. Without it, sign-ins and counts reset whenever the server restarts.
+- Every server function uses `authMiddleware`. Anything new that calls xAI must call `charge(context.userId, kind)` first ([src/lib/take/usage.server.ts](src/lib/take/usage.server.ts)) and `refund` when nothing came back.
+- Limits per person per day: 20 photos, 3 clips, and 100 small helpers (photo checks, captions, voices). Change them with the server settings `DAILY_PHOTO_LIMIT`, `DAILY_CLIP_LIMIT` and `DAILY_HELP_LIMIT`. The day starts again at midnight, India time.
+- `OWNER_EMAILS` (comma separated) lists the people with no limit. Until it is set, the owner has the same limits as everyone else.
+- Models, shoots and photos are still only in the browser. They are not tied to an account, so two people sharing one browser see the same work.
+
 ## Where things live
 
 | Path | Role |
@@ -31,6 +42,8 @@ Next stages, not built yet: shot-by-shot editor with a tone, seconds and product
 | [src/routes/video.tsx](src/routes/video.tsx) | Start/end clip, or Act with people, place, costume, description, and a pasted table. |
 | [src/routes/gallery.tsx](src/routes/gallery.tsx) | Pictures and clips on this phone. Share, download, delete. |
 | [src/lib/take/functions.ts](src/lib/take/functions.ts) | Server functions. Reading, still generation, video start. |
+| [src/lib/take/usage.server.ts](src/lib/take/usage.server.ts) | Daily limits per person. |
+| [src/components/take/account.tsx](src/components/take/account.tsx) | Sign-in screen, Account sheet, "left today" line. |
 | [src/lib/take/types.ts](src/lib/take/types.ts) | Domain types, body sizes, defaults, override helpers. |
 | [src/lib/take/store.ts](src/lib/take/store.ts) | Zustand store over IndexedDB. |
 | [src/lib/take/db.ts](src/lib/take/db.ts) | IndexedDB. Personas, posts, and image blobs stay on the phone. |

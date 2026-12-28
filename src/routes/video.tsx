@@ -41,6 +41,8 @@ import {
   type SceneOverride,
   type VoiceTone,
 } from "@/lib/take/types";
+import { LeftToday } from "@/components/take/account";
+import { errorWords, refreshUsage } from "@/lib/take/usage";
 
 export const Route = createFileRoute("/video")({
   component: VideoPage,
@@ -132,6 +134,7 @@ function VideoPage() {
         if (!result || cancel) continue;
         if (!result.ok) {
           update(clip.id, { status: "error", error: result.error });
+          void refreshUsage();
           continue;
         }
         if (result.status !== "ready") continue;
@@ -215,7 +218,7 @@ function VideoPage() {
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(err instanceof Error ? err.message : "Couldn’t hand the clip to Instagram.");
+      setError(errorWords(err, "Couldn’t hand the clip to Instagram."));
       return;
     }
     setError("This device can’t share a video. Download it and add it in Instagram.");
@@ -274,7 +277,7 @@ function VideoPage() {
       });
       setEditNotes((current) => ({ ...current, [clip.id]: "" }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The edit didn’t start.");
+      setError(errorWords(err, "The edit didn’t start."));
     } finally {
       setEditing("");
     }
@@ -325,7 +328,7 @@ function VideoPage() {
     try {
       await storeActImage(id, await fileToJpegBlob(file, 1280, 0.86));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn’t use that picture.");
+      setError(errorWords(err, "Couldn’t use that picture."));
     }
   }
 
@@ -389,7 +392,7 @@ function VideoPage() {
       await storeActImage(id, await fileToJpegBlob(dataUrlToBlob(dataUrl), 1280, 0.86), raw);
       setOverrideLinks((current) => ({ ...current, [id]: "" }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn’t read that link.");
+      setError(errorWords(err, "Couldn’t read that link."));
     } finally {
       setLinkingPart(null);
     }
@@ -642,8 +645,9 @@ function VideoPage() {
         return next;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The video didn’t start.");
+      setError(errorWords(err, "The video didn’t start."));
     } finally {
+      void refreshUsage();
       setBusy(false);
     }
   }
@@ -947,6 +951,9 @@ function VideoPage() {
           <Button full disabled={busy} onClick={() => void make()}>
             {busy ? "Starting" : `Shoot ${duration}-second clip`}
           </Button>
+          <div className="mt-2 empty:hidden">
+            <LeftToday kind="clip" />
+          </div>
           {error ? (
             <p role="alert" className="mt-3 text-sm leading-relaxed text-danger">
               {error}

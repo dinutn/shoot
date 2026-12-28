@@ -76,6 +76,8 @@ import {
   type Persona,
   type ScenePartId,
 } from "@/lib/take/types";
+import { LeftToday } from "@/components/take/account";
+import { errorWords, refreshUsage } from "@/lib/take/usage";
 
 export const Route = createFileRoute("/posts/$postId")({
   validateSearch: (search: Record<string, unknown>): { step?: Step } => ({
@@ -118,8 +120,7 @@ function identityLine(person: Persona): string {
 }
 
 function message(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return "Something went wrong.";
+  return errorWords(error);
 }
 
 function interrupted(error: unknown): boolean {
@@ -551,7 +552,11 @@ function PostStudio({ postId }: { postId: string }) {
         await removeFrame(postId, frame.id);
         return;
       }
-      if (!started?.ok || !started.jobId) throw new Error("The shoot didn’t start.");
+      if (started && !started.ok) {
+        await patchFrame(postId, frame.id, { status: "error", error: started.error });
+        return;
+      }
+      if (!started?.jobId) throw new Error("The shoot didn’t start.");
       jobId = started.jobId;
       for (let beat = 0; beat < 160; beat += 1) {
         if (stopRequested.current) {
@@ -598,6 +603,7 @@ function PostStudio({ postId }: { postId: string }) {
       await patchFrame(postId, frame.id, { status: "error", error: shootError(err) });
     } finally {
       shootsInFlight.delete(frame.id);
+      void refreshUsage();
     }
     if (restart) {
       await sleep(1200);
@@ -1829,6 +1835,9 @@ function PostStudio({ postId }: { postId: string }) {
             {references.length && personaIds.length ? <ArrowIcon /> : null}
           </Button>
         )}
+        <div className="empty:hidden lg:w-96 lg:justify-self-end">
+          <LeftToday kind="photo" />
+        </div>
       </div>
 
       {adding ? (

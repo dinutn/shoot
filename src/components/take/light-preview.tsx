@@ -48,7 +48,9 @@ export function LightPreview({
 
   if (!blobId) {
     return (
-      <p className="mt-3 text-sm text-muted">Add a reference to preview the light on this device.</p>
+      <p className="mt-3 text-sm text-muted">
+        Add a reference to preview the light on this device.
+      </p>
     );
   }
 
@@ -116,9 +118,7 @@ export function LightPreview({
   );
 }
 
-async function gradeSet(
-  blob: Blob,
-): Promise<{
+async function gradeSet(blob: Blob): Promise<{
   modes: Partial<Record<LightMode, string>>;
   ratios: Partial<Record<LightRatio, string>>;
 }> {
