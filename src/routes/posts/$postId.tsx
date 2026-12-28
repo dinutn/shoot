@@ -1126,6 +1126,14 @@ function PostStudio({ postId }: { postId: string }) {
           title="Review & refine."
           lede="Compare your photos and pick the ones for your post."
         />
+        <div className="mb-4 flex gap-2">
+          <Button variant="secondary" onClick={() => void saveForLater()}>
+            Save shoot
+          </Button>
+          <Button variant="danger" onClick={() => setConfirmDelete(true)}>
+            Delete shoot
+          </Button>
+        </div>
         <KindSwitch kind="photo" />
         <div className="grid gap-5">
           {messages}
@@ -1262,6 +1270,14 @@ function PostStudio({ postId }: { postId: string }) {
           )}
         </div>
         {undoBar}
+        {confirmDelete ? (
+          <ConfirmBox
+            title="Delete this shoot?"
+            body="This removes its references, its photos and its caption from this device. The photos also leave your Gallery. You can’t undo this."
+            onKeep={() => setConfirmDelete(false)}
+            onConfirm={() => void removePost(postId).then(() => navigate({ to: "/posts" }))}
+          />
+        ) : null}
       </>
     );
   }
@@ -1441,6 +1457,14 @@ function PostStudio({ postId }: { postId: string }) {
         title="Prepare your shoot."
         lede="Define who is in the frame and what guides the result."
       />
+      <div className="mb-4 flex gap-2">
+        <Button variant="secondary" onClick={() => void saveForLater()}>
+          Save shoot
+        </Button>
+        <Button variant="danger" onClick={() => setConfirmDelete(true)}>
+          Delete shoot
+        </Button>
+      </div>
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-8">
         <div className="grid gap-5">
           <div className="flex items-center gap-2.5">
@@ -1845,7 +1869,7 @@ function PostStudio({ postId }: { postId: string }) {
           </Button>
         )}
         <div className="empty:hidden lg:w-96 lg:justify-self-end">
-          <LeftToday kind="photo" />
+          <LeftToday />
         </div>
       </div>
 
@@ -1882,6 +1906,14 @@ function PostStudio({ postId }: { postId: string }) {
         </Lightbox>
       ) : null}
       {undoBar}
+      {confirmDelete ? (
+        <ConfirmBox
+          title="Delete this shoot?"
+          body="This removes its references, its photos and its caption from this device. The photos also leave your Gallery. You can’t undo this."
+          onKeep={() => setConfirmDelete(false)}
+          onConfirm={() => void removePost(postId).then(() => navigate({ to: "/posts" }))}
+        />
+      ) : null}
     </>
   );
 }

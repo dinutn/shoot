@@ -1722,9 +1722,39 @@ export const speakVoice = createServerFn({ method: "POST" })
     }
   });
 
+async function creditCents(): Promise<number | null> {
+  const apiKey = process.env.XAI_API_KEY;
+  const management = process.env.XAI_MANAGEMENT_KEY?.trim();
+  if (!apiKey || !management) return null;
+  try {
+    const info = await fetch("https://api.x.ai/v1/api-key", {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const key = (await info.json().catch(() => null)) as { team_id?: unknown } | null;
+    const team =
+      process.env.XAI_TEAM_ID?.trim() || (typeof key?.team_id === "string" ? key.team_id : "");
+    if (!info.ok || !/^[0-9a-f-]{16,}$/i.test(team)) return null;
+    const balance = await fetch(
+      `https://management-api.x.ai/v1/billing/teams/${team}/prepaid/balance`,
+      {
+        headers: { Authorization: `Bearer ${management}` },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    const json = (await balance.json().catch(() => null)) as { total?: { val?: unknown } } | null;
+    const cents = Number(json?.total?.val);
+    if (!balance.ok || !Number.isFinite(cents)) return null;
+    return Math.trunc(cents);
+  } catch {
+    return null;
+  }
+}
+
 export const readUsage = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
     const { usageToday } = await import("@/lib/take/usage.server");
-    return usageToday(context.userId);
+    const usage = await usageToday(context.userId);
+    return { ...usage, credits: await creditCents() };
   });

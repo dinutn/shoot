@@ -1048,7 +1048,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
             {busy ? "Starting" : `Shoot ${duration}-second clip`}
           </Button>
           <div className="mt-2 empty:hidden">
-            <LeftToday kind="clip" />
+            <LeftToday />
           </div>
           {error ? (
             <p role="alert" className="mt-3 text-sm leading-relaxed text-danger">

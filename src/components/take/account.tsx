@@ -12,7 +12,7 @@ import {
   startSignIn,
   type SignInOption,
 } from "@/lib/take/sign-in";
-import { leftToday, refreshUsage, useUsage } from "@/lib/take/usage";
+import { refreshUsage, useUsage } from "@/lib/take/usage";
 import { APP_VERSION } from "@/lib/take/version";
 
 /** The sign-in buttons, with the waiting and failed states. */
@@ -78,23 +78,6 @@ export function LoginScreen({ failed }: { failed?: boolean }) {
   );
 }
 
-function Meter({ label, used, limit }: { label: string; used: number; limit: number }) {
-  const share = limit ? Math.min(100, (used / limit) * 100) : 100;
-  return (
-    <div>
-      <div className="mb-1.5 flex justify-between gap-3 text-sm font-semibold">
-        <span>{label}</span>
-        <span className="text-muted">
-          {used} of {limit}
-        </span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-line">
-        <div className="h-full rounded-full bg-ink" style={{ width: `${share}%` }} />
-      </div>
-    </div>
-  );
-}
-
 function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void }) {
   const usage = useUsage((state) => state.usage);
   const [leaving, setLeaving] = useState(false);
@@ -111,19 +94,15 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
             <p className="truncate text-sm text-muted">{user.primaryEmail}</p>
           ) : null}
         </div>
-        {OWN_CREDITS ? (
-          <p className="text-sm text-ink-soft">What you make uses your own Grok credits.</p>
-        ) : usage?.unlimited ? (
-          <p className="text-sm text-ink-soft">You have no daily limit.</p>
-        ) : usage ? (
-          <div className="grid gap-3">
-            <Meter label="Photos today" {...usage.photo} />
-            <Meter label="Clips today" {...usage.clip} />
-            <p className="text-[13px] leading-[18px] text-muted">
-              Starts again at midnight, India time. A photo or clip that fails isn’t counted.
-            </p>
-          </div>
-        ) : null}
+        <div className="grid gap-1">
+          <p className="text-sm font-semibold">Available credits</p>
+          <p className="text-sm text-ink-soft">
+            {usage && usage.credits !== null
+              ? (usage.credits / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })
+              : "The balance isn’t available from this key yet."}
+          </p>
+          <p className="text-[13px] leading-[18px] text-muted">There is no daily limit.</p>
+        </div>
         {/* Opened from Grok, the next request signs the person straight back in. */}
         {authEnabled && !hasGateSessionMarker() ? (
           <Button
@@ -172,20 +151,18 @@ export function AccountButton({ user }: { user: AppUser }) {
   );
 }
 
-/** One line under a Shoot button. Nothing for an owner, who has no limit. */
-export function LeftToday({ kind }: { kind: "photo" | "clip" }) {
+/** One line under a Shoot button. The balance is the xAI account, not a daily cap. */
+export function LeftToday() {
   const usage = useUsage((state) => state.usage);
   useEffect(() => {
     void refreshUsage();
   }, []);
-  const left = leftToday(usage, kind);
-  if (OWN_CREDITS || left === null || !usage) return null;
-  const noun = kind === "photo" ? "photos" : "clips";
+  const credits = usage?.credits;
   return (
     <p role="status" className="text-center text-xs font-medium leading-4 text-muted">
-      {left
-        ? `${left} of ${usage[kind].limit} ${noun} left today`
-        : `No ${noun} left today. More after midnight, India time.`}
+      {credits === null || credits === undefined
+        ? "No daily limit"
+        : `Available credits ${(credits / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })}`}
     </p>
   );
 }
