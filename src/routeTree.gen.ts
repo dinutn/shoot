@@ -22,6 +22,8 @@ import { Route as PeopleIndexRouteImport } from './routes/people/index'
 import { Route as PeoplePersonaIdRouteImport } from './routes/people/$personaId'
 import { Route as PostsIndexRouteImport } from './routes/posts/index'
 import { Route as PostsPostIdRouteImport } from './routes/posts/$postId'
+import { Route as ShotsIndexRouteImport } from './routes/shots/index'
+import { Route as ShotsListIdRouteImport } from './routes/shots/$listId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 
 const IndexRoute = IndexRouteImport.update({
@@ -89,6 +91,16 @@ const PostsPostIdRoute = PostsPostIdRouteImport.update({
   path: '/posts/$postId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ShotsIndexRoute = ShotsIndexRouteImport.update({
+  id: '/shots/',
+  path: '/shots/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ShotsListIdRoute = ShotsListIdRouteImport.update({
+  id: '/shots/$listId',
+  path: '/shots/$listId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
   path: '/api/auth/$',
@@ -107,8 +119,10 @@ export interface FileRoutesByFullPath {
   '/video': typeof VideoRoute
   '/people/$personaId': typeof PeoplePersonaIdRoute
   '/posts/$postId': typeof PostsPostIdRoute
+  '/shots/$listId': typeof ShotsListIdRoute
   '/people/': typeof PeopleIndexRoute
   '/posts/': typeof PostsIndexRoute
+  '/shots/': typeof ShotsIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRoutesByTo {
@@ -123,8 +137,10 @@ export interface FileRoutesByTo {
   '/video': typeof VideoRoute
   '/people/$personaId': typeof PeoplePersonaIdRoute
   '/posts/$postId': typeof PostsPostIdRoute
+  '/shots/$listId': typeof ShotsListIdRoute
   '/people': typeof PeopleIndexRoute
   '/posts': typeof PostsIndexRoute
+  '/shots': typeof ShotsIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRoutesById {
@@ -140,8 +156,10 @@ export interface FileRoutesById {
   '/video': typeof VideoRoute
   '/people/$personaId': typeof PeoplePersonaIdRoute
   '/posts/$postId': typeof PostsPostIdRoute
+  '/shots/$listId': typeof ShotsListIdRoute
   '/people/': typeof PeopleIndexRoute
   '/posts/': typeof PostsIndexRoute
+  '/shots/': typeof ShotsIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRouteTypes {
@@ -158,8 +176,10 @@ export interface FileRouteTypes {
     | '/video'
     | '/people/$personaId'
     | '/posts/$postId'
+    | '/shots/$listId'
     | '/people/'
     | '/posts/'
+    | '/shots/'
     | '/api/auth/$'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -174,8 +194,10 @@ export interface FileRouteTypes {
     | '/video'
     | '/people/$personaId'
     | '/posts/$postId'
+    | '/shots/$listId'
     | '/people'
     | '/posts'
+    | '/shots'
     | '/api/auth/$'
   id:
     | '__root__'
@@ -190,8 +212,10 @@ export interface FileRouteTypes {
     | '/video'
     | '/people/$personaId'
     | '/posts/$postId'
+    | '/shots/$listId'
     | '/people/'
     | '/posts/'
+    | '/shots/'
     | '/api/auth/$'
   fileRoutesById: FileRoutesById
 }
@@ -207,8 +231,10 @@ export interface RootRouteChildren {
   VideoRoute: typeof VideoRoute
   PeoplePersonaIdRoute: typeof PeoplePersonaIdRoute
   PostsPostIdRoute: typeof PostsPostIdRoute
+  ShotsListIdRoute: typeof ShotsListIdRoute
   PeopleIndexRoute: typeof PeopleIndexRoute
   PostsIndexRoute: typeof PostsIndexRoute
+  ShotsIndexRoute: typeof ShotsIndexRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
@@ -305,6 +331,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PostsPostIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/shots/': {
+      id: '/shots/'
+      path: '/shots'
+      fullPath: '/shots/'
+      preLoaderRoute: typeof ShotsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/shots/$listId': {
+      id: '/shots/$listId'
+      path: '/shots/$listId'
+      fullPath: '/shots/$listId'
+      preLoaderRoute: typeof ShotsListIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/auth/$': {
       id: '/api/auth/$'
       path: '/api/auth/$'
@@ -327,8 +367,10 @@ const rootRouteChildren: RootRouteChildren = {
   VideoRoute: VideoRoute,
   PeoplePersonaIdRoute: PeoplePersonaIdRoute,
   PostsPostIdRoute: PostsPostIdRoute,
+  ShotsListIdRoute: ShotsListIdRoute,
   PeopleIndexRoute: PeopleIndexRoute,
   PostsIndexRoute: PostsIndexRoute,
+  ShotsIndexRoute: ShotsIndexRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
 export const routeTree = rootRouteImport

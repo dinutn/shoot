@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v90**. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds v71, the version before the redesign. The redesign is on the branch `studio-redesign`. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v160**. Costume, place, pose, expression, camera, and light follow the main reference unless that one control is overridden. Bust is unchanged. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds the studio redesign. Keep working on `studio-redesign` and merge into `main` only when the owner asks to publish. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 
@@ -41,7 +41,7 @@ The app is meant to be sold later. Both face models allow commercial use. Do not
 - A link with several photos opens a sheet to pick from ([src/components/take/photo-picker.tsx](src/components/take/photo-picker.tsx)), for references and for a model's photos. Nothing is added until it is picked. The link field empties once the link is read.
 - Any face or body photo is accepted. The views (front, side and so on) are optional, folded away under "Get the closest likeness" ([src/components/take/view-slots.tsx](src/components/take/view-slots.tsx)). Never make them required.
 - `photo.view` is what a photo shows and `viewBy` is who said so. The app sorts new photos by the face (`guessViews`), and Check photos corrects body views. A view the person chose is never changed.
-- Check photos works out the body from casual photos too. Sizes no photo shows clearly are listed in `form.estimated` and shown as estimates.
+- Check photos works out the body from casual photos too. Sizes no photo shows clearly are listed in `form.estimated` and shown as estimates. The front-and-side outline is drawn on the device from those sizes. It is not sent to the image model, so a moderation rejection cannot stop the check.
 
 ## Export and import
 
@@ -124,7 +124,7 @@ These are product rules, not suggestions. The still prompt in `renderTake` repea
 4. Body shape comes from the persona body views: front, back, side, upper, lower.
 5. An override picture supplies only its variable. A costume picture is clothing. An environment picture is the place. Cover the person in those pictures before sending them.
 
-Expression is read from the uncovered main reference: mouth, teeth, gaze, and brows. Persona face photographs must not contribute their own expression. An expression override replaces that.
+Expression is a written description only. No expression picture is sent. The cover face is sent whole, and a headshot is not cropped, because cropping it was cutting off the chin and the new photos stopped matching. Other angles go on a sheet only if a picture slot is left.
 
 When a costume, place, or pose override is on, it replaces only that variable. The closing “ordinary photograph” line must not put the main-reference clothes or place back.
 
@@ -142,15 +142,15 @@ When a costume, place, or pose override is on, it replaces only that variable. T
 
 - Uncovered main reference, so expression and the face box can be read. The server covers the face before `editPhotograph`.
 - One sheet with every face photo. The photos count equally. "Main" is only the profile picture, the first tile, and the start frame of a clip.
-- A model photo can be cropped, from its large view or in Edit. A cropped photo has `cropped: true` and is sent whole. Uncropped face photos still lose 12% at each side and the bottom 38% first, so any new code that sends a face must respect the flag.
-- One sheet with every body photo, with its views named in order. Sizes are head-width ratios: upper arm, chest, waist, hip, glute, thighs. They are measured on Read, from every photo, and stored on `analysis.body.form`.
+- A model photo can be cropped, from its large view or in Edit. A cropped photo has `cropped: true` and is sent whole. Uncropped face photos still lose 12% at each side and the bottom 38% first, so any new code that sends a face must respect the flag. On Face, select a photo and tap Edit to crop, upscale, or clean it up, then save. Neither upscale nor clean up may change the face. Arrange still removes photos and sets the main one.
+- One sheet with every body photo, with its views named in order. Sizes are head-width ratios: upper arm, bust, waist, hip, glute, thighs. Bust is stored as `form.chest`, with `form.bustShape` and `form.cup`. Measurements shows a front and side figure; dragging a point changes that size and the shoot uses the new number. A photo or a clip will not start until size, shape, and cup are set. The shoot uses that model body without asking again. A picture on a model default is cut down to the named item before it is sent. The dress, other jewelry, face, and body in that picture are not used. The note is how to use that item. Its measured size is kept.
 - Enabled costume note and picture, person covered.
 - Enabled override notes and pictures, person covered.
-- Enabled persona defaults (hairstyle, jewellery, marks, makeup, and anything named). Text always goes in the prompt. Pictures only if a slot remains.
+- Enabled persona defaults (hairstyle, jewellery, marks, makeup, and anything named). Text always goes in the prompt. Pictures only if a slot remains. A default’s picture can be cropped on the model, and the crop is what gets sent.
 
-- More from this scene takes the clothes, place, and light only from the selected photograph. It also sends the face and body sheets, for identity only, because a new angle shows sides the selected photograph does not.
+- More from this scene takes the clothes, place, and light only from the selected photograph. It also sends the face and body sheets, for identity only, because a new angle shows sides the selected photograph does not. A finished photograph comes back inside the response, not as a link that can expire. If the image service times out, the shoot tries once more. Leaving the app does not fail the shoot. The frame stays in progress and the poll continues when the app is open again. In Edit, swipe sideways on the photograph to move between frames. Gallery shows the time, frame, face score, body sizes, the selected parts, camera, and light when a photo is open. Account has Admin: body measurements can be locked, and content sensitivity is Off, Low, Medium, or High. A model is female or male. Female measurements keep bust shape and cup. Male measurements use chest width and skip the cup. Both have a glute size and a glute shape, and the shapes differ. A shoot uses that glute size and shape, and does not take the glute from a reference. Body shape is calculated from the chest, waist, and hip widths. Women use the apparel FFIT rules, scaled from inches to these widths, in the published order. Spoon is skipped because it needs a high-hip measurement. Men use chest, waist, and hip only. A shoot is told that shape and told to keep it. A model is an AI model or a real person. An AI model can keep the shape read from the photos, pick another shape, or become custom when a size, bust, or glute is changed by hand. A real person is read from the photos. That body shape and those measurements are not shown or edited, and a shoot does not describe them. Only height and weight can be set.
 
-Look switches (realistic, amateur, bio, photo) and the light switch are prompt text. They must not change who the person is, and they must not silently cancel an override.
+Look switches (realistic, amateur, bio, photo) and the light switch are prompt text. They must not change who the person is, and they must not silently cancel an override. Lighting is Reference, Studio, or Natural. Studio is a softbox at 1:1, 1:2, 1:4, or 1:8, in Butterfly, Rembrandt, Loop, Split, or Front. Natural is a time of day (dawn through night) and either hard sun or overcast. Camera framing, lens, and aperture are the same kind of switch. Reference keeps the picture’s crop, lens, and aperture. Professional replaces the crop with a named shot. Amateur replaces it with a handheld crop. Lens is 18, 24, 35, 50, 85, 120, 200, or 300mm. Aperture is f/1.4, f/2.8, f/3.2, f/4, f/5.6, f/8, or f/11.
 
 Share opens the system share sheet. It does not publish. Gallery delete removes the picture and, for a still, the frame inside its shoot. It asks first, and Undo works for six seconds.
 
@@ -163,11 +163,12 @@ The persona page has no prose fields for face, hair, brief, or identity. Do not 
 ## Video
 
 - **Start and end** animates between two finished photographs. Motion describes the movement.
-- A pasted video link, an Instagram reel, or an uploaded clip of about 8 seconds is a reference. The new clip follows that video.
+- A pasted video link, an Instagram reel, or an uploaded clip is a reference for a new performance, not a clip to re-render. Open it, scrub, and mark a part of at most 8.7 seconds. Choose a model. The new clip is that person doing the marked part: motion, camera, clothes, place, and expression come from the video. The reference person’s face is covered before it is sent, so their identity is not kept.
 - **Models** (Act in the code) uses one or two selected models.
-- **Shot list**: each shot has a character, seconds, action, dialogue, tone, camera and a product switch. The clip is as long as its shots add up to, up to 15 seconds, unless a length is chosen. Shots past the end are left out of the script.
-- Making a clip opens it in Edit. Clips never render on the Shoot page. The Edit and Shoot tabs return to clips or photos, whichever was used last.
-- Grok changes clips of up to 8.7 seconds only, so longer ones offer the shots instead.
+- **Shot list**: each shot has a character, seconds, description, action, dialogue, tone, camera and a product switch. The clip is as long as its shots add up to, up to 15 seconds, unless a length is chosen. Shots past the end are left out of the script. With a reference video, Create shot list reads the marked part and fills seconds, a reference still, description, action, dialogue, and camera. Shoot then performs that list with the selected model.
+- **Shots** is its own tab. Create a new shot list, or create one from a marked video. Saved lists are listed under that. Use in a shoot copies the list onto the clip being prepared. A list made from the video page is saved here too. Stills are taken only after a real frame has painted. A black grab is not used.
+- Making a clip opens it in Edit. Clips never render on the Shoot page. The Edit and Shoot tabs return to clips or photos, whichever was used last. Edit shows a progress bar for every shoot and every clip that is still running, including ones started on another shoot.
+- Grok changes an already made clip only up to 8.7 seconds. A reference video is not sent as an edit. Moments from the marked part are read, the face is covered, and a new clip is generated of the selected model.
 - Scene and Shot list also apply to Start and end. Act environment and costume use the same override cards as a post.
 
 ## Version and checks

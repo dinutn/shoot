@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { getBlob } from "@/lib/take/db";
-import { cropImage } from "@/lib/take/images";
+import { prepareFace } from "@/lib/take/functions";
+import { blobToDataUrl, cropImage, dataUrlToBlob, fileToJpegBlob } from "@/lib/take/images";
+import { errorWords, refreshUsage } from "@/lib/take/usage";
 
 type Crop = { x: number; y: number; w: number; h: number };
 type Corner = "nw" | "ne" | "sw" | "se";
@@ -62,52 +64,76 @@ const CORNERS: { id: Corner; label: string; className: string }[] = [
 /** Narrower than this, a face loses the detail that makes it look like the person. */
 const SMALL = 300;
 
+const ASPECTS = [
+  ["1:1", 1],
+  ["3:4", 3 / 4],
+  ["4:3", 4 / 3],
+  ["2:3", 2 / 3],
+  ["3:2", 3 / 2],
+  ["9:16", 9 / 16],
+  ["16:9", 16 / 9],
+] as const;
+
+function nearestAspect(width: number, height: number): (typeof ASPECTS)[number][0] {
+  const ratio = width / Math.max(1, height);
+  return ASPECTS.reduce((best, item) =>
+    Math.abs(item[1] - ratio) < Math.abs(best[1] - ratio) ? item : best,
+  )[0];
+}
+
 /** Full-screen crop for one picture. Drag the box or a corner, then keep it. */
 export function CropScreen({
   blobId,
   title = "Crop this reference",
   hint,
+  prepare = false,
   onCancel,
   onSave,
 }: {
   blobId: string;
   title?: string;
   hint?: string;
+  /** Face photos can be made sharper or cleaned before they are kept. */
+  prepare?: boolean;
   onCancel: () => void;
   onSave: (blob: Blob) => Promise<void>;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const drag = useRef<{ mode: Mode; x: number; y: number; crop: Crop } | null>(null);
+  const [source, setSource] = useState<Blob | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [crop, setCrop] = useState<Crop>({ x: 0, y: 0, w: 1, h: 1 });
   const [width, setWidth] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [task, setTask] = useState<"" | "crop" | "upscale" | "clean">("");
   const [error, setError] = useState("");
 
   useEffect(() => {
     const press = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCancel();
+      if (event.key === "Escape" && !busy) onCancel();
     };
     window.addEventListener("keydown", press);
     return () => window.removeEventListener("keydown", press);
-  }, [onCancel]);
+  }, [onCancel, busy]);
 
   useEffect(() => {
     let cancel = false;
-    let objectUrl = "";
     void getBlob(blobId).then((blob) => {
-      if (cancel || !blob) {
-        if (!cancel) setError("That picture is missing.");
-        return;
-      }
-      objectUrl = URL.createObjectURL(blob);
-      setUrl(objectUrl);
+      if (cancel) return;
+      if (!blob) setError("That picture is missing.");
+      else setSource(blob);
     });
     return () => {
       cancel = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [blobId]);
+
+  useEffect(() => {
+    if (!source) return;
+    const objectUrl = URL.createObjectURL(source);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [source]);
 
   function point(event: { clientX: number; clientY: number }) {
     const rect = frame.current?.getBoundingClientRect();
@@ -139,15 +165,48 @@ export function CropScreen({
   }
 
   async function apply() {
+    if (!source) return;
     setBusy(true);
+    setTask("crop");
     setError("");
     try {
-      const blob = await getBlob(blobId);
-      if (!blob) throw new Error("That picture is missing.");
-      await onSave(await cropImage(blob, crop));
+      await onSave(await cropImage(source, crop));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn’t crop that photo.");
+      setError(errorWords(err, "Couldn’t crop that photo."));
       setBusy(false);
+      setTask("");
+    }
+  }
+
+  async function preparePart(mode: "upscale" | "clean") {
+    if (!source) return;
+    setBusy(true);
+    setTask(mode);
+    setError("");
+    try {
+      const part = await cropImage(source, crop);
+      const bitmap = await createImageBitmap(part);
+      const aspect = nearestAspect(bitmap.width, bitmap.height);
+      bitmap.close();
+      let jpeg = await fileToJpegBlob(part, 1280, 0.84);
+      let image = await blobToDataUrl(jpeg);
+      if (image.length > 1_800_000) {
+        jpeg = await fileToJpegBlob(part, 960, 0.72);
+        image = await blobToDataUrl(jpeg);
+      }
+      const result = await prepareFace({ data: { image, mode, aspect } });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setSource(dataUrlToBlob(result.dataUrl));
+      setCrop({ x: 0, y: 0, w: 1, h: 1 });
+    } catch (err) {
+      setError(errorWords(err, mode === "upscale" ? "Couldn’t upscale that photo." : "Couldn’t clean that photo."));
+    } finally {
+      void refreshUsage();
+      setBusy(false);
+      setTask("");
     }
   }
 
@@ -236,11 +295,33 @@ export function CropScreen({
         >
           {width && width * crop.w < SMALL
             ? "This part is small, so it may look less like them. Use a closer photo if you have one."
-            : hint}
+            : prepare
+              ? `${hint} Upscale makes a sharper copy. Clean up removes blur and noise. The face stays the same.`
+              : hint}
         </p>
       ) : null}
       {error ? (
         <p className="mx-auto w-full max-w-xl text-sm font-semibold text-danger">{error}</p>
+      ) : null}
+      {prepare ? (
+        <div className="mx-auto grid w-full max-w-xl grid-cols-2 gap-2">
+          <button
+            type="button"
+            className="min-h-12 rounded-md border border-card text-[15px] font-semibold disabled:opacity-50"
+            disabled={!url || busy}
+            onClick={() => void preparePart("upscale")}
+          >
+            {task === "upscale" ? "Upscaling" : "Upscale"}
+          </button>
+          <button
+            type="button"
+            className="min-h-12 rounded-md border border-card text-[15px] font-semibold disabled:opacity-50"
+            disabled={!url || busy}
+            onClick={() => void preparePart("clean")}
+          >
+            {task === "clean" ? "Cleaning up" : "Clean up"}
+          </button>
+        </div>
       ) : null}
       <div className="mx-auto grid w-full max-w-xl grid-cols-2 gap-2">
         <button
@@ -256,7 +337,7 @@ export function CropScreen({
           disabled={!url || busy}
           onClick={() => void apply()}
         >
-          {busy ? "Cropping" : "Use crop"}
+          {task === "crop" ? "Saving" : prepare ? "Save" : "Use crop"}
         </button>
       </div>
     </div>,

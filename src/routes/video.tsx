@@ -5,14 +5,15 @@ import { OverrideCard } from "@/components/take/override-card";
 import { CrossIcon } from "@/components/take/icons";
 import { Choice, ConfirmBox } from "@/components/take/parts";
 import { ShotEditor, ShotSummary } from "@/components/take/shot-list";
+import { VideoRange } from "@/components/take/video-range";
 import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextArea, TextField } from "@/components/ui/field";
 import { getBlob, putBlob, deleteBlob } from "@/lib/take/db";
 import {
   beginClip,
-  editClip,
   fetchInstagram,
+  keepDefaultItem,
   pullImage,
   pullPublicImage,
   pullReferenceVideo,
@@ -29,6 +30,11 @@ import {
 import { instagramTarget } from "@/lib/take/ig-parse";
 import { useStudio } from "@/lib/take/store";
 import { emptyDraft, filledShots, useClipDraft, type ClipDraft } from "@/lib/take/clip-draft";
+import { MAX_CLIP_SECS, fitWindow, measureVideo, stillsFromVideo } from "@/lib/take/clip-cut";
+import { readShotsFromVideo } from "@/lib/take/shot-from-video";
+import { loadShotLists, upsertShotList } from "@/lib/take/shot-lists";
+import { readSensitivity, sensitivityText } from "@/lib/take/admin";
+import { readBodyShape } from "@/lib/take/shape";
 import { useKind } from "@/lib/take/current";
 import { CLIP_LENGTHS, clipLength, shotScript, totalSecs } from "@/lib/take/shots";
 import { loadClips, saveClips, type Clip } from "@/lib/take/clips";
@@ -36,7 +42,12 @@ import {
   emptyCostume,
   photosOf,
   bodySizeLine,
-  viewScore,
+  bustLock,
+  bustReady,
+  bustWithPicture,
+  defaultItemLine,
+  defaultScaleLock,
+  modelSex,
   VOICE_TONES,
   type PersonaCostume,
   type SceneOverride,
@@ -81,6 +92,8 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
     productBlobId,
     productNote,
     videoRefId,
+    videoIn,
+    videoOut,
   } = draft;
   const personaIds = draft.personaIds.filter((id) => personas.some((item) => item.id === id));
   const [slot, setSlot] = useState<"start" | "end" | null>(null);
@@ -93,6 +106,8 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirmNew, setConfirmNew] = useState(false);
+  const [listing, setListing] = useState(false);
+  const [listError, setListError] = useState("");
 
   const frames = posts.flatMap((post) =>
     post.frames
@@ -234,14 +249,14 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
   }
 
   async function storeVideoBlob(blob: Blob) {
-    if (blob.size > 8_000_000) {
-      setError("That video is too long to use as a reference. Keep it under about 8 seconds.");
+    if (blob.size > 16_000_000) {
+      setError("That video is too large. Use one under about 16 MB, then choose up to 8.7 seconds.");
       return;
     }
     const blobId = crypto.randomUUID();
     await putBlob(blobId, blob);
     if (videoRefId) await deleteBlob(videoRefId);
-    patch({ videoRefId: blobId });
+    patch({ videoRefId: blobId, videoIn: 0, videoOut: null });
     setVideoLink("");
   }
 
@@ -302,76 +317,53 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
     setSlot(null);
   }
 
-  async function makeFromVideo() {
-    const blob = videoRefId ? await getBlob(videoRefId) : null;
-    if (!blob) {
-      setError("That video isn’t on this device. Paste the link again.");
-      return;
-    }
-    const people =
-      mode === "act" ? personas.filter((person) => personaIds.includes(person.id)) : [];
-    const script = shotScript(shots, duration, toneOf);
-    const ask = [motion.trim(), description.trim(), script].filter(Boolean).join(" ");
-    const names = people.map((person) => person.name).filter(Boolean);
-    const sizes = people
-      .map((person) => bodySizeLine(person.analysis?.body?.form))
-      .filter(Boolean)
-      .join(" ");
-    const prompt = [
-      "The attached video is the reference. Follow its motion, timing, and camera.",
-      names.length ? `The people should be ${names.join(" and ")}.` : "",
-      sizes,
-      ask || "Keep the action of the reference video.",
-      productNote.trim() ? `Product: ${productNote.trim()}` : "",
-      "Change only what this asks. Keep everything else.",
-    ]
-      .filter(Boolean)
-      .join(" ");
-    setBusy(true);
+  async function buildShotList() {
+    if (!videoRefId || listing) return;
+    setListError("");
+    setListing(true);
     try {
-      const video = await blobToDataUrl(blob);
-      if (!video.startsWith("data:video/") || video.length > 12_000_000) {
-        setError("That video is too long to use as a reference. Keep it under about 8 seconds.");
+      const result = await readShotsFromVideo({
+        blobId: videoRefId,
+        from: videoIn,
+        to: videoOut,
+        character: chosen.length === 1 ? chosen[0].name.trim() : "",
+        dropFrameIds: draft.shots.map((shot) => shot.frameId),
+      });
+      if (!result.ok) {
+        setListError(result.error);
         return;
       }
-      const started = await editClip({ data: { prompt, video } });
-      if (!started.ok) {
-        setError(started.error);
-        return;
-      }
-      const clip: Clip = {
-        id: crypto.randomUUID(),
-        name: draft.name.trim() || "Clip",
-        mode,
-        prompt,
-        status: "making",
-        error: "",
-        blobId: null,
-        thumbId: startId,
-        requestId: started.requestId,
-        createdAt: Date.now(),
-        startedAt: Date.now(),
-        frozenMs: 0,
-        stackId: "",
-        version: 1,
-        secs: duration,
-        people: (mode === "act" ? chosen : []).map((person) => person.name),
-      };
-      clip.stackId = clip.id;
-      saveClips([clip, ...loadClips()]);
-      await navigate({ to: "/clips", search: { clip: clip.stackId } });
-    } catch (err) {
-      setError(errorWords(err, "The video didn’t start."));
+      const id = draft.shotListId ?? crypto.randomUUID();
+      const existing = loadShotLists().find((item) => item.id === id);
+      upsertShotList({
+        id,
+        name: draft.name.trim() || existing?.name || "From video",
+        shots: result.shots,
+        videoRefId,
+        videoIn: result.from,
+        videoOut: result.to,
+        createdAt: existing?.createdAt ?? Date.now(),
+        updatedAt: Date.now(),
+      });
+      patch({
+        shots: result.shots,
+        length: result.seconds,
+        shotListId: id,
+        videoIn: result.from,
+        videoOut: result.to,
+      });
+      window.setTimeout(() => {
+        document.getElementById("shot-list")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 50);
     } finally {
-      void refreshUsage();
-      setBusy(false);
+      setListing(false);
     }
   }
 
   async function make() {
     setError("");
-    if (videoRefId) {
-      await makeFromVideo();
+    if (videoRefId && (mode !== "act" || personaIds.length === 0)) {
+      setError("Choose Models, then a person. The new clip is that person, following the video.");
       return;
     }
     const script = shotScript(shots, duration, toneOf);
@@ -379,6 +371,8 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
     let imageId = startId;
     let endImage = endId;
     let prompt = motion.trim();
+    let guide = "";
+    let clipSeconds = duration;
     if (mode === "act") {
       const people = personas.filter((person) => personaIds.includes(person.id));
       const first = people[0];
@@ -390,7 +384,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         setError("Choose a person who has a face photo.");
         return;
       }
-      if (!description.trim() && !shots.length) {
+      if (!description.trim() && !shots.length && !videoRefId) {
         setError("Describe the scene or add a shot.");
         return;
       }
@@ -410,6 +404,11 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         setError(
           `Add a clothed body photo for ${missingBody.name}. The body shape is taken from that photo.`,
         );
+        return;
+      }
+      const unmeasured = people.find((person) => bustReady(person));
+      if (unmeasured) {
+        setError(bustReady(unmeasured));
         return;
       }
       prompt = [description.trim(), script].filter(Boolean).join(" ");
@@ -497,12 +496,25 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
       const second = people[1];
       const secondSheet =
         second && (await addViews(second, "face", `the face of ${second.name} and nobody else`));
-      if (people[0])
-        await addViews(
-          people[0],
-          "face",
-          `the same person as the start photograph. Use it for ${people[0].name}'s face and nobody else`,
-        );
+      const firstSheet = people[0]
+        ? await addViews(
+            people[0],
+            "face",
+            videoRefId
+              ? `the face of ${people[0].name} and nobody else. Identity only. Ignore its expression, clothes, and background`
+              : `the same person as the start photograph. Use it for ${people[0].name}'s face and nobody else`,
+          )
+        : false;
+      if (videoRefId && people[0] && !firstSheet) {
+        const main =
+          photosOf(people[0], "face").find((photo) => photo.id === people[0].coverPhotoId) ??
+          photosOf(people[0], "face")[0];
+        queue.push({
+          blobId: main?.blobId ?? null,
+          what: `${people[0].name}'s face only. Use this face and nobody else. Ignore its expression, clothes, and background`,
+          crop: true,
+        });
+      }
       if (second && !secondSheet) {
         const secondFace =
           photosOf(second, "face").find((photo) => photo.id === second.coverPhotoId) ??
@@ -513,57 +525,136 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
           crop: true,
         });
       }
-      if (environment.enabled && environment.blobId) {
+      for (const item of queue)
+        await addReference(item.blobId, item.what, { hide: item.hide, crop: item.crop });
+      queue.length = 0;
+      const bustBeside = people
+        .map((person) => {
+          if (person.origin === "real") return "";
+          const form = person.analysis?.body?.form;
+          return bustWithPicture(
+            person.name,
+            form?.chest,
+            form?.bustShape,
+            form?.cup,
+            modelSex(person.sex),
+            form?.glute,
+            form?.gluteShape,
+          );
+        })
+        .filter(Boolean)
+        .join(" ");
+      const bustAside = bustBeside
+        ? `Do not copy the bust in this picture. ${bustBeside} Keep that bust shape from the model's body photograph.`
+        : people.every((person) => person.origin === "real")
+          ? "Match each body photograph. Do not state or change a body shape or a measurement."
+          : "Do not copy the bust. Bust size is the model's.";
+      for (const person of people) {
+        if (person.origin === "real") {
+          const what = `${person.name}'s body. Match the photograph. Do not state or change a body shape or a measurement. The face is covered. Do not copy clothes or a face.`;
+          const sheet = await addViews(person, "body", what);
+          if (sheet) continue;
+          const body = photosOf(person, "body")[0];
+          if (!body) continue;
+          queue.push({ blobId: body.blobId, what, hide: true });
+          continue;
+        }
+        const form = person.analysis?.body?.form;
+        const measured = bustWithPicture(
+          person.name,
+          form?.chest,
+          form?.bustShape,
+          form?.cup,
+          modelSex(person.sex),
+          form?.glute,
+          form?.gluteShape,
+        );
+        const what = `${person.name}'s body. ${measured || "Match the bust in this photograph."} This is the bust shape to keep. The face is covered. Do not copy clothes or a face.`;
+        const sheet = await addViews(person, "body", what);
+        if (sheet) continue;
+        const body = photosOf(person, "body")[0];
+        if (!body) continue;
+        queue.push({ blobId: body.blobId, what, hide: true });
+      }
+      for (const item of queue)
+        await addReference(item.blobId, item.what, { hide: item.hide, crop: item.crop });
+      queue.length = 0;
+      for (const person of people) {
+        for (const item of (person.defaults ?? [])
+          .filter((entry) => entry.enabled && entry.blobId)
+          .slice(0, 2)) {
+          const blob = item.blobId ? await getBlob(item.blobId) : null;
+          if (!blob) continue;
+          const image = await blobToApiDataUrl(blob);
+          let only = image;
+          try {
+            const kept = await keepDefaultItem({ data: { name: item.name, image } });
+            if (kept.ok) only = kept.dataUrl;
+          } catch {
+            only = image;
+          }
+          pushReference(only, defaultItemLine(person.name, item.name, item.note, item.scale));
+        }
+      }
+      if (videoRefId) {
+        const listed = shots.filter((shot) => shot.frameId);
+        if (listed.length) {
+          const pick =
+            listed.length <= 3
+              ? listed
+              : [listed[0], listed[Math.floor(listed.length / 2)], listed[listed.length - 1]];
+          for (const shot of pick) {
+            const frame = shot.frameId ? await getBlob(shot.frameId) : null;
+            if (!frame) continue;
+            const at = totalSecs(shots.slice(0, shots.indexOf(shot)));
+            await pushReference(
+              await blobToDataUrl(await coverOverridePerson(frame)),
+              `the shot list moment at ${at} seconds. Follow this pose, these clothes, this place, and this camera. The face is covered. Do not copy a person. ${bustAside}`,
+            );
+          }
+          const middle = pick[Math.floor(pick.length / 2)];
+          const guideBlob = middle?.frameId ? await getBlob(middle.frameId) : null;
+          if (guideBlob) guide = await blobToDataUrl(guideBlob);
+          if (shots.length) clipSeconds = Math.min(10, Math.max(2, duration));
+        } else {
+          const source = await getBlob(videoRefId);
+          if (!source) {
+            setError("That video isn’t on this device. Paste the link again.");
+            return;
+          }
+          const length = await measureVideo(source);
+          const part = fitWindow(length, videoIn, videoOut ?? Math.min(length, MAX_CLIP_SECS));
+          clipSeconds = Math.min(10, Math.max(2, Math.round(part.to - part.from)));
+          const stills = await stillsFromVideo(source, part.from, part.to, 3);
+          const middle = stills[Math.min(1, stills.length - 1)];
+          if (middle) guide = await blobToDataUrl(middle);
+          for (const [index, frame] of stills.entries()) {
+            await pushReference(
+              await blobToDataUrl(await coverOverridePerson(frame)),
+              `moment ${index + 1} of ${stills.length} from the reference video, in time order. The face is covered. Follow this pose, these clothes, this place, and this camera. Do not copy a person. ${bustAside}`,
+            );
+          }
+        }
+      }
+      if (!videoRefId && environment.enabled && environment.blobId) {
         queue.push({
           blobId: environment.blobId,
           what: "the place only. Use this setting. Do not copy a person from it",
           hide: true,
         });
       }
-      for (const person of people) {
-        const costume = costumes.find((item) => item.personaId === person.id);
-        if (!costume?.enabled || !costume.blobId) continue;
-        queue.push({
-          blobId: costume.blobId,
-          what: `${person.name}'s costume only. Use the clothing on ${person.name}. Do not copy a person from it`,
-          hide: true,
-        });
-      }
-      const viewText = `${description} ${shots.map((shot) => `${shot.camera} ${shot.action}`).join(" ")}`;
-      // Faces, place and costumes go first. Body views fill what is left.
-      const later: typeof queue = [];
-      for (const person of people) {
-        if (photosOf(person, "body").length > 1) continue;
-        const body = photosOf(person, "body")
-          .map((photo, index) => ({ photo, index, score: viewScore(photo.view, viewText) }))
-          .sort((a, b) => b.score - a.score || a.index - b.index)[0]?.photo;
-        if (!body) continue;
-        later.push({
-          blobId: body.blobId,
-          what: `${person.name}'s body shape only. The face is covered. Do not take a face from it`,
-          hide: true,
-        });
-      }
-      for (const person of people) {
-        for (const item of (person.defaults ?? []).filter(
-          (entry) => entry.enabled && entry.blobId,
-        )) {
-          later.push({
-            blobId: item.blobId,
-            what: `${person.name}'s ${item.name} only. Do not copy a face or a body`,
+      if (!videoRefId) {
+        for (const person of people) {
+          const costume = costumes.find((item) => item.personaId === person.id);
+          if (!costume?.enabled || !costume.blobId) continue;
+          queue.push({
+            blobId: costume.blobId,
+            what: `${person.name}'s costume only. Use the clothing on ${person.name}. Do not copy a person from it`,
             hide: true,
           });
         }
       }
       for (const item of queue)
-        await addReference(item.blobId, item.what, { hide: item.hide, crop: item.crop });
-      for (const person of people)
-        await addViews(
-          person,
-          "body",
-          `${person.name}'s body shape only. The faces are covered. Do not take a face from it`,
-        );
-      for (const item of later)
         await addReference(item.blobId, item.what, { hide: item.hide, crop: item.crop });
       const firstName = people[0]?.name ?? "The first person";
       const faceLine = second
@@ -580,27 +671,77 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         })
         .filter(Boolean)
         .join(" ");
+      const busts = people
+        .map((person) => bustLock(person.name, person.analysis?.body?.form, person.analysis?.body?.type, modelSex(person.sex)))
+        .filter(Boolean)
+        .join(" ");
+      const scales = people
+        .map((person) =>
+          defaultScaleLock(
+            person.name,
+            (person.defaults ?? []).filter((item) => item.enabled && item.blobId),
+          ),
+        )
+        .filter(Boolean)
+        .join(" ");
       const sizes = people
         .map((person) => {
           const kept = (person.defaults ?? []).filter((item) => item.enabled);
           const line = kept.length
-            ? `Always keep these on ${person.name}: ${kept.map((item) => (item.note ? `${item.name}, ${item.note}` : item.name)).join(". ")}.`
+            ? kept
+                .map((item) =>
+                  item.note.trim()
+                    ? `${person.name}'s ${item.name}. How to use${item.blobId ? " the picture" : ""}: ${item.note.trim()}.`
+                    : `${person.name}'s ${item.name}.`,
+                )
+                .join(" ")
             : "";
-          return [bodySizeLine(person.analysis?.body?.form), line].filter(Boolean).join(" ");
+          const real = person.origin === "real";
+          const shape = !real && person.analysis?.body?.form
+            ? readBodyShape(person.analysis.body.form, modelSex(person.sex))
+            : null;
+          const shapeLine = real
+            ? ""
+            : person.shapeMode === "custom" && person.analysis?.body?.form
+              ? `Silhouette is custom. Keep the waist and hip as written. This is not the bust shape. Glute size ${person.analysis.body.form.glute} head-widths.`
+              : shape
+                ? `Silhouette is ${person.shapeMode === "chosen" && person.chosenShape ? person.chosenShape : shape.name}. ${shape.keep} This is the waist and hip, not the bust shape. Glute size ${person.analysis?.body?.form?.glute} head-widths.`
+                : "";
+          return [real ? "" : bodySizeLine(person.analysis?.body?.form, modelSex(person.sex)), shapeLine, line].filter(Boolean).join(" ");
         })
         .filter(Boolean)
         .join(" ");
-      prompt = [
-        faceLine,
-        placeLine,
-        dress,
-        prompt,
-        sizes,
-        referenceLines.join(" "),
-        "Show them in the scene. The start photograph is a face, not the place and not the clothes.",
-      ]
-        .filter(Boolean)
-        .join(" ");
+      const names = people.map((person) => person.name).filter(Boolean).join(" and ");
+      prompt = videoRefId
+        ? [
+            `Make a new clip of ${names || "the selected model"}. This is a new performance of the reference video. Do not reproduce the person who was in that video.`,
+            busts,
+            scales,
+            referenceLines.join(" "),
+            "Face photographs are identity only. Ignore their expression, clothes, pose, and background.",
+            shots.length
+              ? "The covered frames are moments from the shot list, in time order. Follow that motion from one moment to the next, and its camera, clothes, place, and light. Perform the shot list in order. Its seconds, description, action, dialogue, and camera are what the selected model does."
+              : "The covered frames are moments from the reference video, in time order. Follow that motion from one moment to the next, and its camera, clothes, place, and light.",
+            "Expression comes only from the written description, not from the covered frames and not from the face photographs: the mouth, whether the teeth show, the gaze, and the brows.",
+            dress,
+            prompt,
+            sizes,
+          ]
+            .filter(Boolean)
+            .join(" ")
+        : [
+            faceLine,
+            busts,
+            scales,
+            placeLine,
+            dress,
+            prompt,
+            sizes,
+            referenceLines.join(" "),
+            "Show them in the scene. The start photograph is a face, not the place and not the clothes.",
+          ]
+            .filter(Boolean)
+            .join(" ");
     }
     if (productBlob) {
       const use = productNote.trim() || "Use this product naturally in the scene.";
@@ -615,6 +756,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
       prompt += ` Product: ${productNote.trim()}`;
     }
     if (mode !== "act") prompt = `${prompt} ${referenceLines.join(" ")}`.trim();
+    prompt = `${prompt} ${sensitivityText(readSensitivity())}`.trim();
     const startBlob = await getBlob(imageId);
     if (!startBlob) {
       setError("That photograph isn’t on this device.");
@@ -630,7 +772,11 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         const endBlob = await getBlob(endImage);
         if (endBlob) end = await blobToApiDataUrl(endBlob);
       }
-      const started = await beginClip({ data: { prompt, image, end, duration, references } });
+      const started = await beginClip({
+        data: videoRefId
+          ? { prompt, image: "", end: "", duration: clipSeconds, references, pin: false, guide }
+          : { prompt, image, end, duration, references },
+      });
       if (!started.ok) {
         setError(started.error);
         return;
@@ -650,7 +796,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         frozenMs: 0,
         stackId: "",
         version: 1,
-        secs: duration,
+        secs: videoRefId ? clipSeconds : duration,
         people: (mode === "act" ? chosen : []).map((person) => person.name),
       };
       clip.stackId = clip.id;
@@ -786,17 +932,36 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
           </form>
           {videoRefId ? (
             <div className="mb-5">
-              <VideoReference blobId={videoRefId} />
+              <VideoRange
+                blobId={videoRefId}
+                from={videoIn}
+                to={videoOut}
+                onChange={(next) => patch({ videoIn: next.from, videoOut: next.to })}
+              />
               <p className="mt-2 text-sm leading-relaxed text-muted">
-                The new clip follows this video. It can be about 8 seconds. Start and end pictures
-                are not used.
+                Open the video, scrub, and mark up to 8.7 seconds. Create a shot list from that
+                part, choose a model, then shoot. The new clip is that person, following the list.
               </p>
+              <Button
+                variant="secondary"
+                full
+                className="mt-3"
+                disabled={listing}
+                onClick={() => void buildShotList()}
+              >
+                {listing ? "Reading the video" : "Create shot list"}
+              </Button>
+              {listError ? (
+                <p role="alert" className="mt-2 text-sm leading-relaxed text-danger">
+                  {listError}
+                </p>
+              ) : null}
               <Button
                 variant="ghost"
                 className="mt-1 px-2"
                 onClick={() => {
                   void deleteBlob(videoRefId);
-                  patch({ videoRefId: null });
+                  patch({ videoRefId: null, videoIn: 0, videoOut: null });
                 }}
               >
                 Remove video
@@ -1106,7 +1271,13 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
             ) : null}
           </div>
           <Button full disabled={busy} onClick={() => void make()}>
-            {busy ? "Starting" : `Shoot ${duration}-second clip`}
+            {busy
+              ? "Starting"
+              : videoRefId
+                ? shots.length
+                  ? `Shoot ${duration}-second clip`
+                  : `Shoot ${Math.max(0.2, (videoOut ?? MAX_CLIP_SECS) - videoIn).toFixed(1)}-second clip`
+                : `Shoot ${duration}-second clip`}
           </Button>
           <div className="mt-2 empty:hidden">
             <LeftToday />
@@ -1132,6 +1303,7 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
               productBlobId,
               environment.blobId,
               videoRefId,
+              ...draft.shots.map((shot) => shot.frameId),
               ...costumes.map((costume) => costume.blobId),
             ];
             for (const id of old) if (id) void deleteBlob(id);
@@ -1142,32 +1314,6 @@ function ClipForm({ draft, editingShots }: { draft: ClipDraft; editingShots: boo
         />
       ) : null}
     </>
-  );
-}
-
-function VideoReference({ blobId }: { blobId: string }) {
-  const [url, setUrl] = useState("");
-  useEffect(() => {
-    let revoke = "";
-    let dead = false;
-    void getBlob(blobId).then((blob) => {
-      if (!blob || dead) return;
-      revoke = URL.createObjectURL(blob);
-      setUrl(revoke);
-    });
-    return () => {
-      dead = true;
-      if (revoke) URL.revokeObjectURL(revoke);
-    };
-  }, [blobId]);
-  if (!url) return <p className="text-sm text-muted">Opening the video…</p>;
-  return (
-    <video
-      src={url}
-      controls
-      playsInline
-      className="aspect-[9/16] max-h-72 w-full rounded-md bg-ink object-contain"
-    />
   );
 }
 

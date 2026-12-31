@@ -4,6 +4,8 @@ import { VOICE_TONES, type VoiceTone } from "@/lib/take/types";
 export type Shot = {
   id: string;
   character: string;
+  /** What the picture shows: place, clothes, and light. */
+  description: string;
   action: string;
   dialogue: string;
   camera: string;
@@ -11,6 +13,8 @@ export type Shot = {
   tone: VoiceTone | "";
   secs: number;
   product: boolean;
+  /** A still from a reference video, kept on this device. */
+  frameId: string | null;
 };
 
 /** The clip lengths Grok Imagine allows, in seconds. */
@@ -23,12 +27,14 @@ const NO_SHOTS_LENGTH = 10;
 type Row = Omit<Shot, "id">;
 const BLANK: Row = {
   character: "",
+  description: "",
   action: "",
   dialogue: "",
   camera: "",
   tone: "",
   secs: 3,
   product: false,
+  frameId: null,
 };
 
 export function newShot(row: Partial<Row> = {}): Shot {
@@ -37,7 +43,11 @@ export function newShot(row: Partial<Row> = {}): Shot {
 
 export function isFilled(shot: Shot): boolean {
   return Boolean(
-    shot.character.trim() || shot.action.trim() || shot.dialogue.trim() || shot.camera.trim(),
+    shot.character.trim() ||
+    shot.description.trim() ||
+    shot.action.trim() ||
+    shot.dialogue.trim() ||
+    shot.camera.trim(),
   );
 }
 
@@ -88,6 +98,7 @@ export function shotScript(
     lines.push(
       [
         `Shot ${lines.length + 1}, ${from}s to ${to}s:`,
+        shot.description.trim() ? `${shot.description.trim()}.` : "",
         [who, shot.action.trim()].filter(Boolean).join(": ") + (who || shot.action ? "." : ""),
         say
           ? `${who ? `${who} says` : "They say"}${tone ? ` (tone: ${tone})` : ""}: "${say}"`
@@ -106,12 +117,13 @@ export function shotScript(
 
 /* Reading a table */
 
-const COLUMNS = ["character", "secs", "action", "dialogue", "tone", "camera", "product"] as const;
+const COLUMNS = ["character", "secs", "description", "action", "dialogue", "tone", "camera", "product"] as const;
 type Column = (typeof COLUMNS)[number];
 
 const HEADINGS: Record<Column, RegExp> = {
   character: /charac|person|model|name|who/i,
   secs: /sec|dur|time|length/i,
+  description: /desc|scene|screen|still/i,
   action: /action/i,
   dialogue: /dialog|line|speech/i,
   tone: /tone|voice|mood/i,
@@ -191,15 +203,16 @@ export function shotsFromRows(rows: string[][]): Shot[] {
   const places = hasHeads
     ? heads
     : timed
-      ? (body[0]?.length ?? 0) > 5
-        ? [0, 1, 2, 3, 4, 5, 6]
-        : [0, 1, 2, 3, -1, 4, -1]
-      : [0, -1, 1, 2, -1, 3, -1];
+      ? (body[0]?.length ?? 0) > 6
+        ? [0, 1, -1, 2, 3, 4, 5, 6]
+        : [0, 1, -1, 2, 3, -1, 4, -1]
+      : [0, -1, -1, 1, 2, -1, 3, -1];
   return body
     .map((row) => {
       const read = (column: Column) => row[places[COLUMNS.indexOf(column)]] ?? "";
       return newShot({
         character: read("character").slice(0, 40),
+        description: read("description").slice(0, 220),
         action: read("action").slice(0, 300),
         dialogue: read("dialogue").slice(0, 300),
         camera: read("camera").slice(0, 160),
@@ -281,6 +294,89 @@ async function sheetRows(buffer: ArrayBuffer): Promise<string[][]> {
 }
 
 export const SHOT_TEMPLATE =
-  "\uFEFFCharacter,Seconds,Action,Dialogue,Tone,Camera,Product\r\n" +
-  'Ananya,5,Walks into the garden,,,"Wide, slow push in",No\r\n' +
-  "Deepthi,4,Waves from the bench,Over here!,Excitement,Half body,Yes\r\n";
+  "\uFEFFCharacter,Seconds,Description,Action,Dialogue,Tone,Camera,Product\r\n" +
+  'Ananya,5,A quiet garden in early light,Walks into the garden,,,"Wide, slow push in",No\r\n' +
+  "Deepthi,4,A bench under a tree,Waves from the bench,Over here!,Excitement,Half body,Yes\r\n";
+
+/** One row read from a reference video, before a still is attached. */
+export type ListedShot = {
+  secs: number;
+  description: string;
+  action: string;
+  dialogue: string;
+  camera: string;
+  /** Seconds from the start of the selected part. */
+  at: number;
+};
+
+function clipText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+/** Turn a reading of one video part into shots whose seconds add up to that part. */
+export function shotsFromReading(value: unknown, span: number): ListedShot[] {
+  const list = Array.isArray(value)
+    ? value
+    : value && typeof value === "object" && Array.isArray((value as { shots?: unknown }).shots)
+      ? (value as { shots: unknown[] }).shots
+      : [];
+  const window = Math.min(LONGEST_CLIP, Math.max(0.4, span));
+  const rough = list
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const row = item as Record<string, unknown>;
+      const start = Number(row.from);
+      const end = Number(row.to);
+      if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+      const from = Math.min(Math.max(0, start), window);
+      const to = Math.min(window, Math.max(from + 0.2, end));
+      const shot = {
+        from,
+        to,
+        description: clipText(row.description, 220),
+        action: clipText(row.action, 300),
+        dialogue: clipText(row.dialogue, 300),
+        camera: clipText(row.camera, 160),
+      };
+      if (!shot.description && !shot.action && !shot.dialogue && !shot.camera) return null;
+      return shot;
+    })
+    .filter((shot) => shot !== null)
+    .sort((a, b) => a.from - b.from);
+  const total = Math.max(1, Math.min(LONGEST_CLIP, Math.round(window)));
+  const pieces = rough.slice(0, Math.min(6, total));
+  if (!pieces.length) return [];
+  const weights = pieces.map((shot) => Math.max(0.2, shot.to - shot.from));
+  const weight = weights.reduce((sum, item) => sum + item, 0);
+  const secs = weights.map((item) => Math.floor((item / weight) * total));
+  let left = total - secs.reduce((sum, item) => sum + item, 0);
+  const order = weights
+    .map((item, index) => ({ index, rest: (item / weight) * total - secs[index] }))
+    .sort((a, b) => b.rest - a.rest);
+  for (const item of order) {
+    if (left <= 0) break;
+    secs[item.index] += 1;
+    left -= 1;
+  }
+  for (let index = 0; index < secs.length; index += 1) {
+    if (secs[index] >= 1) continue;
+    const donor = secs.findIndex((item, at) => at !== index && item > 1);
+    if (donor < 0) break;
+    secs[donor] -= 1;
+    secs[index] = 1;
+  }
+  return pieces.flatMap((shot, index) =>
+    secs[index] >= 1
+      ? [
+          {
+            secs: secs[index],
+            description: shot.description,
+            action: shot.action,
+            dialogue: shot.dialogue,
+            camera: shot.camera,
+            at: Math.min(window - 0.05, Math.max(0, (shot.from + shot.to) / 2)),
+          },
+        ]
+      : [],
+  );
+}

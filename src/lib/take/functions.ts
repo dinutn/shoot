@@ -14,7 +14,9 @@ import {
   metaContent,
   pickBestImages,
 } from "@/lib/take/ig-parse";
-import { SCENE_PARTS, bodyViewLabel, normalizeLight, normalizeRatio, readBodyForm, viewScore, type Analysis, type AspectId, type BodyForm, type LightMode, type LightRatio, type ScenePartId } from "@/lib/take/types";
+import { SCENE_PARTS, SHOTS, bodyViewLabel, bustLook, bustShapeLabel, bustSolve, bustWithPicture, defaultItemLine, defaultScaleLock, modelSex, readScale, normalizeAperture, normalizeFraming, normalizeLens, normalizeLight, normalizeNatural, normalizePattern, normalizeRatio, normalizeShot, normalizeTime, readBodyForm, viewScore, type Analysis, type AspectId, type BodyForm, type DefaultScale, type LightMode, type LightPattern, type LightRatio, type ModelSex, type NaturalLight, type ScenePartId, type TimeOfDay } from "@/lib/take/types";
+import { normalizeSensitivity, sensitivityText } from "@/lib/take/admin";
+import { shotsFromReading } from "@/lib/take/shots";
 
 const UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
@@ -207,16 +209,34 @@ function publicImageUrl(raw: string): boolean {
 }
 
 async function imageJsonToDataUrl(json: unknown): Promise<string> {
-  const record = json as { data?: { b64_json?: string; url?: string }[]; url?: string };
+  const record = json as { data?: { b64_json?: string; url?: string; mime_type?: string }[]; url?: string };
   const first = record?.data?.[0];
-  if (first?.b64_json) return `data:image/jpeg;base64,${first.b64_json}`;
+  if (first?.b64_json) {
+    const mime = first.mime_type?.startsWith("image/") ? first.mime_type : "image/jpeg";
+    return `data:${mime};base64,${first.b64_json}`;
+  }
   const remote = first?.url || record?.url;
   if (remote && remote.startsWith("https://")) {
-    const response = await fetch(remote, { signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) throw new Error("Couldn’t download the generated image.");
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const mime = (response.headers.get("content-type") ?? "image/jpeg").split(";")[0] || "image/jpeg";
-    return bytesToDataUrl(bytes, mime);
+    let last = "Couldn’t download the generated image.";
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const response = await fetch(remote, { signal: AbortSignal.timeout(20_000) });
+        if (!response.ok) {
+          last = "Couldn’t download the generated image.";
+        } else {
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (bytes.byteLength) {
+            const mime = (response.headers.get("content-type") ?? "image/jpeg").split(";")[0] || "image/jpeg";
+            return bytesToDataUrl(bytes, mime);
+          }
+          last = "The image service returned an empty file.";
+        }
+      } catch (error) {
+        last = errorMessage(error, "Couldn’t download the generated image.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 900));
+    }
+    throw new Error(/abort|timeout/i.test(last) ? "The photograph was ready, but saving it timed out. Shoot it again." : last);
   }
   throw new Error("The image service returned nothing.");
 }
@@ -324,7 +344,7 @@ export const pullPublicImage = createServerFn({ method: "POST" })
     }
   });
 
-const REFERENCE_VIDEO_BYTES = 8_000_000;
+const REFERENCE_VIDEO_BYTES = 16_000_000;
 
 function videoUrlsIn(html: string): string[] {
   const found: string[] = [];
@@ -408,7 +428,7 @@ async function downloadReferenceVideo(url: string): Promise<string> {
   const tag = bytes.length > 12 ? String.fromCharCode(...bytes.subarray(4, 8)) : "";
   if (!mime.startsWith("video/") && tag !== "ftyp") throw new Error("That link isn’t a video.");
   if (bytes.byteLength > REFERENCE_VIDEO_BYTES) {
-    throw new Error("That video is too long to use as a reference. Keep it under about 8 seconds.");
+    throw new Error("That video is too large. Use one under about 16 MB, then choose up to 8.7 seconds.");
   }
   return bytesToDataUrl(bytes, mime.startsWith("video/") ? mime : "video/mp4");
 }
@@ -567,7 +587,7 @@ export const drawBodyFigure = createServerFn({ method: "POST" })
       .join(" ");
     return editPhotograph({
       model: "grok-imagine-image-2.0",
-      prompt: `${named} ${data.sizes} Draw one diagram on a plain off-white background. Two solid ink silhouettes of that exact body, standing straight: front view on the left, side view on the right. Match the photographs exactly for upper-arm width, chest size, waist size, hip size, glute size, and thigh size. Do not slim, lengthen, or idealize. No face, no hair, no clothes, no fingers, no skin, no interior lines, no text, and no scene. A flat filled silhouette only.`,
+      prompt: `${named} ${data.sizes} Draw one clothed measurement diagram on a plain off-white background. Two ink outlines of that same person standing straight, wearing a plain fitted top and trousers: front view on the left, side view on the right. Match the photographs for upper-arm width, chest width, waist, hip, glute, and thigh. Do not slim or enlarge the chest. Keep the clothes on. No face, no scene, no text.`,
       images: data.images.map((url) => ({ type: "image_url", url })),
       aspect_ratio: "1:1",
       resolution: "1k",
@@ -577,11 +597,74 @@ export const drawBodyFigure = createServerFn({ method: "POST" })
     });
   });
 
+export const measureDefault = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Add a picture first.");
+    const record = input as { name?: unknown; image?: unknown };
+    const name = typeof record.name === "string" ? record.name.trim().slice(0, 40) : "";
+    if (!name) throw new Error("Name the default first.");
+    const image = typeof record.image === "string" ? assertDataUrl(record.image, "The default picture") : "";
+    if (!image) throw new Error("Add a picture first.");
+    return { name, image };
+  })
+  .handler(async ({ data, context }) => {
+    const { charge } = await import("@/lib/take/usage.server");
+    const allowed = await charge(context.userId, "help");
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
+    const result = await xai(
+      "/chat/completions",
+      {
+        model: "grok-4.5",
+        temperature: 0,
+        max_tokens: 400,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You measure one worn object in a photograph. Reply with JSON only. Sizes are head-widths: divide the object by the width of that person's head, cheek to cheek. Do not beautify and do not guess a flattering size.",
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `The object is ${data.name}. Measure the object that is actually in this picture, against the head of the person wearing it. length is its longest span in head-widths, one decimal. width is its widest part in head-widths, one decimal. sits is where it rests on the body, in a few words, such as "mid-chest" or "on the wrist". If the head is cropped out, estimate the head width from the neck and shoulders. If no person is visible, set length and width to null and sits to "". Return JSON with keys length, width, sits.`,
+              },
+              { type: "image_url", image_url: { url: data.image } },
+            ],
+          },
+        ],
+      },
+      40_000,
+    );
+    if (!result.ok) return { ok: false as const, error: result.error };
+    const scale = readScale(extractJson(messageText(result.json)));
+    if (!scale) return { ok: false as const, error: "Couldn’t measure that picture. Use one that shows the object on the person." };
+    return { ok: true as const, scale };
+  });
+
+export const keepDefaultItem = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Add a picture first.");
+    const record = input as { name?: unknown; image?: unknown };
+    const name = typeof record.name === "string" ? record.name.trim().slice(0, 40) : "";
+    if (!name) throw new Error("Name the default first.");
+    const image = typeof record.image === "string" ? assertDataUrl(record.image, "The default picture") : "";
+    if (!image) throw new Error("Add a picture first.");
+    return { name, image };
+  })
+  .handler(async ({ data }) => {
+    const image = await isolateDefaultItem(data.image, data.name);
+    return { ok: true as const, dataUrl: image };
+  });
+
 export const analyzePersona = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Add a photo first.");
-    const record = input as { images?: unknown; faceCount?: unknown; note?: unknown; views?: unknown };
+    const record = input as { images?: unknown; faceCount?: unknown; note?: unknown; views?: unknown; sex?: unknown };
     if (!Array.isArray(record.images) || !record.images.length) throw new Error("Add a photo first.");
     const images = record.images.filter((item): item is string => typeof item === "string").slice(0, 12).map((item) => assertDataUrl(item, "A persona photo"));
     const faceCount = typeof record.faceCount === "number" ? Math.max(0, Math.min(images.length, Math.round(record.faceCount))) : 0;
@@ -589,7 +672,8 @@ export const analyzePersona = createServerFn({ method: "POST" })
     const views = Array.isArray(record.views)
       ? record.views.filter((item): item is string => typeof item === "string").slice(0, images.length)
       : [];
-    return { images, faceCount, note, views };
+    const sex = modelSex(record.sex);
+    return { images, faceCount, note, views, sex };
   })
   .handler(async ({ data, context }) => {
     const { charge } = await import("@/lib/take/usage.server");
@@ -612,7 +696,7 @@ export const analyzePersona = createServerFn({ method: "POST" })
             content: [
               {
                 type: "text",
-                text: `${data.views.length ? data.views.map((view, index) => `Image ${index + 1} is ${view === "face" ? "a face photo" : view === "body" ? "a clothed body photo with no view marked" : `the ${view} view of the clothed body`}.`).join(" ") : `The first ${data.faceCount} image${data.faceCount === 1 ? " is a face photo" : "s are face photos"}. The rest are clothed body photos.`} ${data.note ? `Extra identity note: ${data.note}` : ""} The body photos may be casual ones: seated, turned, cropped, or in loose clothes. Judge the real body from whatever they show together, allowing for the pose, the camera angle, the lens and the clothes. Always give body type, build and all six sizes, even when no straight view exists. In form.estimated list the names of the sizes that no photograph shows clearly. In photos add one entry for each body image: image (its number) and view (front, back, side, upper or lower; upper or lower only when just that half of the body shows). Measure the body that is actually in the photographs. Do not use a standard fashion figure and do not beautify. Every size is divided by the head width. Front view sets chest, waist, hip, and thigh width. Upper view sets upper-arm width and chest. Lower view sets hip and thigh width. Side or back view sets glute depth. Measure inside loose clothes, not the garment's flare. Set sideMeasured true only if a side or back view was provided. Return JSON with keys refused, reason, face (shape, eyes, brows, nose, lips, skin, marks), hair (type, length, color, texture, style), body (type, build, proportions), stature (heightCm, weightKg, note), presentation, brief, imagePrompt, confidence (face, body, faceTips, bodyTips), form (upperArm, chest, waist, hip, glute, thigh, sideMeasured, estimated), photos. imagePrompt must include these six sizes and must not include clothes, pose, or place.`,
+                text: `${data.sex === "male" ? "This adult is a man. Measure chest width, not breast volume. Do not set a bust shape or a cup. form.gluteShape is one of flat, square, round, athletic." : "This adult is a woman. form.bustShape is one of round, teardrop, bell, east-west, slender, asymmetric. form.cup is one of AA, A, B, C, D, DD, E, F, G, H. form.gluteShape is one of round, heart, square, inverted."} ${data.views.length ? data.views.map((view, index) => `Image ${index + 1} is ${view === "face" ? "a face photo" : view === "body" ? "a clothed body photo with no view marked" : `the ${view} view of the clothed body`}.`).join(" ") : `The first ${data.faceCount} image${data.faceCount === 1 ? " is a face photo" : "s are face photos"}. The rest are clothed body photos.`} ${data.note ? `Extra identity note: ${data.note}` : ""} The body photos may be casual ones: seated, turned, cropped, or in loose clothes. Judge the real body from whatever they show together, allowing for the pose, the camera angle, the lens and the clothes. Always give body type, build and all six sizes, even when no straight view exists. In form.estimated list the names of the sizes that no photograph shows clearly. In photos add one entry for each body image: image (its number) and view (front, back, side, upper or lower; upper or lower only when just that half of the body shows). Measure the body that is actually in the photographs. Do not use a standard fashion figure and do not beautify. Every size is divided by the head width. Front view sets chest, waist, hip, and thigh width. Chest is the width at the fullest part of the chest, not the ribcage under it. Upper view sets upper-arm width and chest. Lower view sets hip and thigh width. Side or back view sets glute depth. Measure inside loose clothes, not the garment's flare. Set sideMeasured true only if a side or back view was provided. The glute shape is the clothed silhouette, not a nude description. Return JSON with keys refused, reason, face (shape, eyes, brows, nose, lips, skin, marks), hair (type, length, color, texture, style), body (type, build, proportions), stature (heightCm, weightKg, note), presentation, brief, imagePrompt, confidence (face, body, faceTips, bodyTips), form (upperArm, chest, waist, hip, glute, thigh, bustShape, cup, gluteShape, sideMeasured, estimated), photos. imagePrompt must include the chest or bust width, the glute size and glute shape, and the other sizes, and must not include clothes, pose, or place.`,
               },
               ...data.images.map((url) => ({ type: "image_url" as const, image_url: { url } })),
             ],
@@ -735,11 +819,9 @@ function validateTake(input: unknown) {
   const faceDataUrls = Array.isArray(record.faceDataUrls)
     ? record.faceDataUrls.filter((item): item is string => typeof item === "string").slice(0, 4).map((item) => assertDataUrl(item, "A face photo"))
     : [];
-  if (!faceDataUrls.length) throw new Error("Add a face photo.");
   const bodyDataUrl = typeof record.bodyDataUrl === "string" && record.bodyDataUrl.trim() ? assertDataUrl(record.bodyDataUrl, "The body photo") : "";
   const sceneDataUrl = typeof record.sceneDataUrl === "string" && record.sceneDataUrl.trim() ? assertDataUrl(record.sceneDataUrl, "The main reference") : "";
   const anchorDataUrl = typeof record.anchorDataUrl === "string" && record.anchorDataUrl.trim() ? assertDataUrl(record.anchorDataUrl, "The earlier photograph") : "";
-  if (!anchorDataUrl && !bodyDataUrl) throw new Error("Add a clothed body photo.");
   if (!anchorDataUrl && !sceneDataUrl) throw new Error("Choose a main reference.");
   const aspect = typeof record.aspect === "string" && ASPECTS.has(record.aspect as AspectId) ? (record.aspect as AspectId) : "3:4";
   const imagePrompt = typeof record.imagePrompt === "string" ? record.imagePrompt.trim().slice(0, 900) : "";
@@ -762,6 +844,10 @@ function validateTake(input: unknown) {
   const interaction = typeof record.interaction === "string" ? record.interaction.trim().slice(0, 80) : "";
   const people = readPeople(record, faceDataUrls, bodyDataUrl, imagePrompt);
   if (!people.length) throw new Error("Choose a person.");
+  if (!faceDataUrls.length && !people.some((person) => person.faceDataUrls.length)) throw new Error("Add a face photo.");
+  if (!anchorDataUrl && !bodyDataUrl && !people.some((person) => person.bodyDataUrl)) {
+    throw new Error("Add a clothed body photo.");
+  }
   for (const person of people) {
     if (!person.faceDataUrls.length) throw new Error(`Add a face photo for ${person.name}.`);
     if (!anchorDataUrl && !person.bodyDataUrl) throw new Error(`Add a clothed body photo for ${person.name}.`);
@@ -782,22 +868,31 @@ function validateTake(input: unknown) {
     photo: record.photo === true,
     light: normalizeLight(record.light),
     lightRatio: normalizeRatio(record.lightRatio),
+    lightPattern: normalizePattern(record.lightPattern),
+    timeOfDay: normalizeTime(record.timeOfDay),
+    naturalLight: normalizeNatural(record.naturalLight, record.light),
+    framing: normalizeFraming(record.framing),
+    shot: normalizeShot(record.shot),
+    lens: normalizeLens(record.lens),
+    aperture: normalizeAperture(record.aperture),
+    sensitivity: normalizeSensitivity(record.sensitivity),
+    bustSend: record.bustSend === "prompt" ? "prompt" : "image",
     interaction,
     people,
   };
 }
 
-function readDefaults(value: unknown): { name: string; note: string; dataUrl: string }[] {
+function readDefaults(value: unknown): { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[] {
   if (!Array.isArray(value)) return [];
-  const items: { name: string; note: string; dataUrl: string }[] = [];
+  const items: { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[] = [];
   for (const item of value.slice(0, 8)) {
     if (!item || typeof item !== "object") continue;
-    const raw = item as { name?: unknown; note?: unknown; dataUrl?: unknown };
+    const raw = item as { name?: unknown; note?: unknown; dataUrl?: unknown; scale?: unknown };
     const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 40) : "";
     if (!name) continue;
     const note = typeof raw.note === "string" ? raw.note.trim().slice(0, 160) : "";
     const dataUrl = typeof raw.dataUrl === "string" && raw.dataUrl.trim() ? assertDataUrl(raw.dataUrl, name) : "";
-    items.push({ name, note, dataUrl });
+    items.push({ name, note, dataUrl, scale: readScale(raw.scale) });
   }
   return items;
 }
@@ -821,12 +916,19 @@ function readPeople(
   fallbackFaces: string[],
   fallbackBody: string,
   fallbackPrompt: string,
-): { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] {
+): { name: string; imagePrompt: string; sizes: string; bust: number | null; bustShape: string; cup: string; sex: ModelSex; glute: number | null; gluteShape: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[] }[] {
   if (!Array.isArray(record.people)) {
     return [
       {
         name: "the persona",
         imagePrompt: fallbackPrompt,
+        sizes: "",
+        bust: null,
+        bustShape: "",
+        cup: "",
+        sex: "female",
+        glute: null,
+        gluteShape: "",
         faceDataUrls: fallbackFaces.slice(0, 3),
         bodyDataUrl: fallbackBody,
         bodyRefs: fallbackBody ? [{ dataUrl: fallbackBody, view: "" }] : [],
@@ -839,12 +941,19 @@ function readPeople(
       },
     ];
   }
-  const people: { name: string; imagePrompt: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string }[] }[] = [];
+  const people: { name: string; imagePrompt: string; sizes: string; bust: number | null; bustShape: string; cup: string; sex: ModelSex; glute: number | null; gluteShape: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[] }[] = [];
   for (const item of record.people.slice(0, 2)) {
     if (!item || typeof item !== "object") continue;
     const raw = item as Record<string, unknown>;
     const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 40) : "the persona";
     const imagePrompt = typeof raw.imagePrompt === "string" ? raw.imagePrompt.trim().slice(0, 900) : "";
+    const sizes = typeof raw.sizes === "string" ? raw.sizes.trim().slice(0, 700) : "";
+    const bust = typeof raw.bust === "number" && Number.isFinite(raw.bust) ? raw.bust : null;
+    const bustShape = typeof raw.bustShape === "string" ? raw.bustShape.trim().slice(0, 20) : "";
+    const cup = typeof raw.cup === "string" ? raw.cup.trim().slice(0, 4) : "";
+    const sex = modelSex(raw.sex);
+    const glute = typeof raw.glute === "number" && Number.isFinite(raw.glute) ? raw.glute : null;
+    const gluteShape = typeof raw.gluteShape === "string" ? raw.gluteShape.trim().slice(0, 20) : "";
     const faces = Array.isArray(raw.faceDataUrls)
       ? raw.faceDataUrls
           .filter((entry): entry is string => typeof entry === "string" && Boolean(entry.trim()))
@@ -868,7 +977,7 @@ function readPeople(
     const costumeDataUrl = typeof costumeRaw === "string" && costumeRaw.trim() ? assertDataUrl(costumeRaw, "A costume picture") : "";
     const defaults = readDefaults(raw.defaults);
     if (!faces.length && !body) continue;
-    people.push({ name, imagePrompt, faceDataUrls: faces, bodyDataUrl: body, bodyRefs: refs, faceSheet: readSheet(raw.faceSheet), faceWhole: raw.faceWhole === true, bodySheet: readSheet(raw.bodySheet), costumeNote, costumeDataUrl, defaults });
+    people.push({ name, imagePrompt, sizes, bust, bustShape, cup, sex, glute, gluteShape, faceDataUrls: faces, bodyDataUrl: body, bodyRefs: refs, faceSheet: readSheet(raw.faceSheet), faceWhole: raw.faceWhole === true, bodySheet: readSheet(raw.bodySheet), costumeNote, costumeDataUrl, defaults });
   }
   return people;
 }
@@ -888,23 +997,101 @@ const BIO_REALISM =
 const PHOTO_REALISM =
   "Photographic realism. The subject and the environment are one continuous photograph, not a person pasted onto a background. Match the direction, intensity, softness, and colour temperature of the light on the subject and the place. Include ambient light from nearby surfaces and subtle colour reflected onto skin, hair, and clothing. Match exposure and contrast. Highlights, shadows, contact shadows, and cast shadows follow the same light, with natural falloff. Do not add studio light if the place is naturally or ambiently lit. Depth of field comes from the lens, not a uniform blur. Focus is on the eyes. Sharpness falls off gradually across the face, hair, shoulders, and body by real distance from the focus plane. Background blur increases with distance. Blur the foreground where it is closer than the focus. Objects at the same distance share the same blur. Bokeh and edges around hair, ears, and clothing stay optical, with no cutout rim and no uniformly blurred background. Exposure, white balance, colour, dynamic range, shadow behaviour, lens character, depth of field, and atmosphere all belong to the same camera and the same moment. This is a genuine environmental photograph. Physical and optical consistency over beauty, extra sharpness, or drama. The face and body stay the persona. Clothing, pose, and scene stay the main reference, not the persona photos.";
 
-const LIGHT_LOOK: Record<Exclude<LightMode, "reference">, string> = {
-  studio:
-    "Light switch: predefined studio lighting. A soft key from about 45 degrees, a weaker fill, and a gentle rim so the person separates from the background. Controlled and even. No on-camera flash and no hard noon sun. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.",
-  ambient:
-    "Light switch: only ambient light. No studio heads, no flash, no added key, and no rim. The person is lit only by light already in the place, bounced from walls, sky, or nearby surfaces. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.",
-  "natural-soft":
-    "Light switch: natural directional light, soft. Daylight from one clear direction, diffused by cloud, open shade, or a large window. Soft shadows and gradual falloff. Not a studio setup and not flat ambient light. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.",
-  "natural-hard":
-    "Light switch: natural directional light, hard. Direct sun or a small undiffused source from one direction. Crisp shadow edges and brighter highlights. Not a studio setup and not flat ambient light. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.",
+const PATTERN_LOOK: Record<LightPattern, string> = {
+  butterfly:
+    "Butterfly. One large softbox sits above the face and slightly in front, aimed down. A small shadow sits under the nose. The cheekbones catch the light. A softer fill from below keeps the eye sockets open.",
+  rembrandt:
+    "Rembrandt. The softbox is about 45 degrees to one side and above eye height. A small triangle of light sits on the shadow cheek, under the eye. The shadow of the nose meets the shadow of the cheek.",
+  loop: "Loop. The softbox is a little to one side and above eye height. The nose throws a small loop of shadow toward the mouth. That shadow does not meet the cheek shadow.",
+  split:
+    "Split. The softbox is level with the face, at about 90 degrees to one side. One half of the face is lit and the other half falls into shadow, split along the nose.",
+  front:
+    "Front. The softbox is straight in front of the face, large and close. Shadows are short and the face reads almost even.",
 };
 
 const RATIO_LOOK: Record<LightRatio, string> = {
-  "1:1": "Lighting ratio 1:1. The key and the fill are equal, so shadows stay open and the face reads almost flat.",
-  "2:1": "Lighting ratio 2:1. The fill is one stop under the key. Shadows are gentle.",
-  "4:1": "Lighting ratio 4:1. The fill is two stops under the key. This is classic portrait contrast.",
-  "8:1": "Lighting ratio 8:1. The fill is three stops under the key. The lit side is bright and the shadows are deep.",
+  "1:1": "Softbox ratio 1:1. The key and the fill are equal, so shadows stay open.",
+  "1:2": "Softbox ratio 1:2. The fill is one stop under the key. Shadows are gentle.",
+  "1:4": "Softbox ratio 1:4. The fill is two stops under the key. This is classic portrait contrast.",
+  "1:8": "Softbox ratio 1:8. The fill is three stops under the key. The shadow side is deep.",
 };
+
+const TIME_LOOK: Record<TimeOfDay, string> = {
+  dawn: "Dawn. The sun is on the horizon. The light is low, thin, and cool, with a pale warmth on the sky side.",
+  morning: "Morning. The sun is up but not high. Light comes from one side, clear and slightly warm.",
+  noon: "Noon. The sun is overhead. Shadows are short and fall almost straight down.",
+  afternoon: "Afternoon. The sun is past its height and comes from one side, warmer than morning.",
+  golden: "Golden hour. The sun is low. The light is warm, long, and raking.",
+  dusk: "Dusk. The sun is down. The light is blue and low.",
+  night: "Night. There is no sun. Only small practical lights, and whatever the place already gives.",
+};
+
+const SUN_LOOK: Record<NaturalLight, string> = {
+  hard: "Hard sun. Direct light, crisp shadow edges, and bright highlights. Not a softbox and not cloud.",
+  overcast: "Overcast. Cloud covers the sun. The light is soft, broad, and cool, with no hard shadow edge.",
+};
+
+function lightInstruction(data: {
+  light: LightMode;
+  lightRatio: LightRatio;
+  lightPattern: LightPattern;
+  timeOfDay: TimeOfDay;
+  naturalLight: NaturalLight;
+}): string {
+  if (data.light === "studio") {
+    return `Light switch: studio softbox. ${PATTERN_LOOK[data.lightPattern]} ${RATIO_LOOK[data.lightRatio]} No sun and no on-camera flash. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.`;
+  }
+  if (data.light === "natural") {
+    return `Light switch: natural light. ${TIME_LOOK[data.timeOfDay]} ${SUN_LOOK[data.naturalLight]} Not a studio softbox. This replaces the light of the reference. Face, body, costume, pose, and place stay as already instructed.`;
+  }
+  return "";
+}
+
+const LENS_LOOK: Record<number, string> = {
+  18: "A very wide lens. The place feels large and edges stretch slightly.",
+  24: "A wide lens. The place stays in the frame with mild perspective.",
+  35: "A natural wide lens, the way a documentary still reads.",
+  50: "A normal lens, close to how the eye sees scale.",
+  85: "A short portrait lens. The face compresses a little and the background separates.",
+  120: "A portrait telephoto. Planes flatten and the background falls away.",
+  200: "A long lens. The person is isolated and the place stacks up behind them.",
+  300: "A very long lens. Strong compression, and the background looks large and close.",
+};
+
+function apertureLook(stop: number): string {
+  if (stop <= 1.4) return "Very shallow depth of field. The eyes are sharp. Ears, shoulders, and the place melt.";
+  if (stop <= 2.8) return "Shallow depth of field. The face is sharp and the place is soft.";
+  if (stop <= 3.2) return "Moderately shallow. The face and near clothing are sharp. The place is soft.";
+  if (stop <= 4) return "The person is sharp. The place is still soft, but less so.";
+  if (stop <= 5.6) return "More of the person is sharp. The place softens only with distance.";
+  if (stop <= 8) return "The person and the nearby place are both readable.";
+  return "Deep focus. The person and the place stay clear.";
+}
+
+function cameraInstruction(data: { framing: string; shot: string; lens: number | null; aperture: number | null }): string {
+  const parts: string[] = [];
+  if (data.framing === "professional") {
+    const shot = SHOTS.find((item) => item.id === data.shot) ?? SHOTS.find((item) => item.id === "ms");
+    parts.push(
+      `Camera framing: professional ${shot?.label ?? "Medium"}. Crop so ${shot?.crop ?? "the frame runs from the waist up"}. Level horizon, deliberate headroom, a composed still. Do not copy the crop of the main reference. Face, body, clothes, and place stay as already instructed.`,
+    );
+  } else if (data.framing === "amateur") {
+    parts.push(
+      "Camera framing: amateur. A handheld photo from a friend. Slightly tilted, not centered on purpose, a little too much or too little headroom. Not a designed film frame. Do not copy the crop of the main reference. This changes framing only. Face, body, clothes, and place stay as already instructed.",
+    );
+  }
+  if (data.lens) {
+    parts.push(
+      `Lens: ${data.lens}mm on a full-frame camera. ${LENS_LOOK[data.lens] ?? ""} Do not use the lens of the main reference.`.replace(/\s+/g, " "),
+    );
+  }
+  if (data.aperture != null) {
+    parts.push(
+      `Aperture: f/${data.aperture}. ${apertureLook(data.aperture)} Focus on the eyes. Do not use the depth of field of the main reference.`,
+    );
+  }
+  return parts.join(" ");
+}
 
 type TakeInput = ReturnType<typeof validateTake>;
 
@@ -967,6 +1154,245 @@ function encodeJpeg(data: Uint8Array, width: number, height: number): string | n
   }
 }
 
+function itemBox(value: unknown): { x: number; y: number; w: number; h: number } | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const num = (key: string) => {
+    const raw = typeof record[key] === "number" ? record[key] : Number(record[key]);
+    return Number.isFinite(raw) ? raw : NaN;
+  };
+  let x = num("x");
+  let y = num("y");
+  let w = num("w");
+  let h = num("h");
+  if (![x, y, w, h].every((item) => Number.isFinite(item))) return null;
+  x = Math.min(0.95, Math.max(0, x));
+  y = Math.min(0.95, Math.max(0, y));
+  w = Math.min(1 - x, Math.max(0.02, w));
+  h = Math.min(1 - y, Math.max(0.02, h));
+  if (w * h > 0.45) return null;
+  return { x, y, w, h };
+}
+
+function cropToItem(dataUrl: string, box: { x: number; y: number; w: number; h: number }): string | null {
+  const decoded = decodeJpeg(dataUrl);
+  if (!decoded) return null;
+  const { width, height, data } = decoded;
+  const x0 = Math.max(0, Math.floor((box.x - box.w * 0.12) * width));
+  const y0 = Math.max(0, Math.floor((box.y - box.h * 0.12) * height));
+  const x1 = Math.min(width, Math.ceil((box.x + box.w + box.w * 0.12) * width));
+  const y1 = Math.min(height, Math.ceil((box.y + box.h + box.h * 0.12) * height));
+  const cropW = Math.max(1, x1 - x0);
+  const cropH = Math.max(1, y1 - y0);
+  if (cropW < 8 || cropH < 8) return null;
+  if (cropW * cropH > width * height * 0.5) return null;
+  const next = new Uint8Array(cropW * cropH * 4);
+  for (let y = 0; y < cropH; y += 1) {
+    for (let x = 0; x < cropW; x += 1) {
+      const from = ((y0 + y) * width + (x0 + x)) * 4;
+      const to = (y * cropW + x) * 4;
+      next[to] = data[from] ?? 0;
+      next[to + 1] = data[from + 1] ?? 0;
+      next[to + 2] = data[from + 2] ?? 0;
+      next[to + 3] = 255;
+    }
+  }
+  return encodeJpeg(next, cropW, cropH);
+}
+
+/** Keep only the named item, so a dress in the same picture is not sent. */
+async function isolateDefaultItem(dataUrl: string, name: string): Promise<string> {
+  const result = await xai(
+    "/chat/completions",
+    {
+      model: "grok-4.5",
+      temperature: 0,
+      max_tokens: 180,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You find one worn object in a photograph. Reply with JSON only. The box must hold that object and not the clothes, face, or body around it.",
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `Find only the ${name}. Return JSON with found, and box as a tight rectangle around that ${name} alone. box keys are x, y, w, h, normalized from 0 to 1, origin at the top left. Do not include the dress, sari, blouse, or the rest of the person. If the ${name} is not visible, set found to false.`,
+            },
+            { type: "image_url", image_url: { url: dataUrl } },
+          ],
+        },
+      ],
+    },
+    20_000,
+  );
+  if (!result.ok) return dataUrl;
+  try {
+    const parsed = extractJson(messageText(result.json)) as Record<string, unknown>;
+    if (parsed.found === false) return dataUrl;
+    const box = itemBox(parsed.box ?? parsed);
+    if (!box) return dataUrl;
+    return cropToItem(dataUrl, box) ?? dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}
+
+function coverRect(
+  dataUrl: string,
+  box: { x: number; y: number; w: number; h: number },
+): string | null {
+  const decoded = decodeJpeg(dataUrl);
+  if (!decoded) return null;
+  const { width, height, data } = decoded;
+  const x0 = Math.max(0, Math.floor(box.x * width));
+  const y0 = Math.max(0, Math.floor(box.y * height));
+  const x1 = Math.min(width, Math.ceil((box.x + box.w) * width));
+  const y1 = Math.min(height, Math.ceil((box.y + box.h) * height));
+  if (x1 - x0 < 4 || y1 - y0 < 4) return null;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let count = 0;
+  for (const [x, y] of [
+    [2, 2],
+    [width - 3, 2],
+    [2, height - 3],
+    [width - 3, height - 3],
+  ]) {
+    const i = (y * width + x) * 4;
+    r += data[i] ?? 0;
+    g += data[i + 1] ?? 0;
+    b += data[i + 2] ?? 0;
+    count += 1;
+  }
+  r = Math.round(r / count);
+  g = Math.round(g / count);
+  b = Math.round(b / count);
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      const i = (y * width + x) * 4;
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
+    }
+  }
+  return encodeJpeg(data, width, height);
+}
+
+/** The same front-and-side bust for a shape and cup, so two shoots cannot drift. */
+function bustPlate(chest: number, shape: string, cup: string): string | null {
+  const model = bustSolve(chest, shape, cup);
+  if (!model) return null;
+  const width = 300;
+  const height = 340;
+  const data = new Uint8Array(width * height * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 243;
+    data[i + 1] = 239;
+    data[i + 2] = 231;
+    data[i + 3] = 255;
+  }
+  const ink = (x: number, y: number) => {
+    const px = Math.round(x);
+    const py = Math.round(y);
+    if (px < 0 || py < 0 || px >= width || py >= height) return;
+    const i = (py * width + px) * 4;
+    data[i] = 28;
+    data[i + 1] = 25;
+    data[i + 2] = 21;
+  };
+  const span = Math.min(130, Math.max(40, model.width * 28));
+  const top = 64;
+  const hem = 268;
+  const lineY = top + Math.round((hem - top) * model.apex * 0.7);
+  const bar = (x: number, y: number, w: number, h: number) => {
+    for (let py = y; py < y + h; py += 1) {
+      for (let px = x; px < x + w; px += 1) ink(px, py);
+    }
+  };
+  bar(36, top, 4, hem - top);
+  bar(36 + span, top, 4, hem - top);
+  bar(36, top, span, 4);
+  bar(36, hem, span + 4, 4);
+  bar(36, lineY, span, 6);
+  const side = 150;
+  const drawCurve = (origin: number, reach: number) => {
+    bar(origin, top, 3, hem - top);
+    let lastX = origin;
+    let lastY = top;
+    for (let y = top; y <= hem; y += 1) {
+      const t = (y - top) / (hem - top);
+      const radius = t < model.apex ? model.ru : model.rl;
+      const q = radius > 0 ? (t - model.apex) / radius : 0;
+      const z = Math.max(0, 1 - q * q);
+      const x = origin + Math.round(z * reach);
+      const steps = Math.max(1, Math.abs(x - lastX));
+      for (let step = 0; step <= steps; step += 1) {
+        ink(lastX + Math.round(((x - lastX) * step) / steps), lastY + Math.round(((y - lastY) * step) / steps));
+      }
+      lastX = x;
+      lastY = y;
+    }
+  };
+  const reach = Math.min(78, Math.max(16, model.forward * 22));
+  if (model.side > 0) {
+    const extra = Math.min(28, Math.round(model.side * 22));
+    drawCurve(side, reach + extra);
+    drawCurve(side + reach + extra + 14, reach);
+  } else {
+    drawCurve(side, reach);
+  }
+  return encodeJpeg(data, width, height);
+}
+
+/** Several references in one picture, so they share a single model slot. */
+function referenceBoard(urls: string[]): string | null {
+  const panels = urls
+    .map((url) => decodeJpeg(url))
+    .filter((panel): panel is NonNullable<typeof panel> => Boolean(panel))
+    .slice(0, 6);
+  if (!panels.length) return null;
+  if (panels.length === 1) return urls[0] ?? null;
+  const columns = panels.length <= 2 ? panels.length : panels.length <= 4 ? 2 : 3;
+  const rows = Math.ceil(panels.length / columns);
+  const cellW = 300;
+  const cellH = 380;
+  const gap = 10;
+  const width = columns * cellW + (columns + 1) * gap;
+  const height = rows * cellH + (rows + 1) * gap;
+  const data = new Uint8Array(width * height * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 243;
+    data[i + 1] = 239;
+    data[i + 2] = 231;
+    data[i + 3] = 255;
+  }
+  panels.forEach((panel, index) => {
+    const column = index % columns;
+    const row = Math.floor(index / columns);
+    const scale = Math.min(cellW / panel.width, cellH / panel.height);
+    const dw = Math.max(1, Math.round(panel.width * scale));
+    const dh = Math.max(1, Math.round(panel.height * scale));
+    const dx = gap + column * (cellW + gap) + Math.floor((cellW - dw) / 2);
+    const dy = gap + row * (cellH + gap) + Math.floor((cellH - dh) / 2);
+    for (let y = 0; y < dh; y += 1) {
+      const sy = Math.min(panel.height - 1, Math.floor((y * panel.height) / dh));
+      for (let x = 0; x < dw; x += 1) {
+        const sx = Math.min(panel.width - 1, Math.floor((x * panel.width) / dw));
+        const from = (sy * panel.width + sx) * 4;
+        const to = ((dy + y) * width + (dx + x)) * 4;
+        data[to] = panel.data[from] ?? 0;
+        data[to + 1] = panel.data[from + 1] ?? 0;
+        data[to + 2] = panel.data[from + 2] ?? 0;
+      }
+    }
+  });
+  return encodeJpeg(data, width, height);
+}
+
 function coverReferenceFace(dataUrl: string, box: { x: number; y: number; w: number; h: number }): string | null {
   const decoded = decodeJpeg(dataUrl);
   if (!decoded) return null;
@@ -1017,6 +1443,8 @@ function cropPersonaHead(dataUrl: string): string {
   const decoded = decodeJpeg(dataUrl);
   if (!decoded) return dataUrl;
   const { width, height, data } = decoded;
+  // A headshot is already the face. Cutting the top of it removes the chin.
+  if (height <= width * 1.2) return dataUrl;
   const x0 = Math.floor(width * 0.12);
   const y0 = 0;
   const x1 = Math.ceil(width * 0.88);
@@ -1063,12 +1491,13 @@ async function readPictureVariables(data: TakeInput): Promise<PictureRead> {
     .filter((item) => item.note)
     .map((item) => `${SCENE_USES[item.id]}: ${item.note}`)
     .join(" ");
+  const expressionImage = data.overrides.find((item) => item.id === "expression" && item.dataUrl)?.dataUrl ?? "";
   const result = await xai(
     "/chat/completions",
     {
       model: "grok-4.5",
       temperature: 0.1,
-      max_tokens: 560,
+      max_tokens: 320,
       messages: [
         {
           role: "system",
@@ -1080,14 +1509,17 @@ async function readPictureVariables(data: TakeInput): Promise<PictureRead> {
           content: [
             {
               type: "text",
-              text: `This image is the main reference. Describe it so a different person can be photographed the same way. Costume must name the garment, color, pattern, drape, and visible jewelry. Pose must name how the body stands or sits, where the arms and hands are, and which way the head turns. Expression must be taken from this face, not invented: mouth open or closed, whether teeth show, gaze direction, and what the brows are doing. Do not describe who the person is. Also read the lens and the light. Focal is an estimated full-frame focal length in millimetres, such as 35mm, 50mm, or 85mm. Aperture is an estimated f-stop, such as f/1.8 or f/4. Light must say soft or hard, and where it comes from. Also return face as the rectangle of the facial skin only, from forehead to chin and cheek to cheek, normalized 0 to 1 with origin at the top left, keys x, y, w, h. Do not include hair or the body in that rectangle. ${notes ? `Written overrides: ${notes}` : ""} Return JSON with keys environment, costume, pose, expression, camera, framing, focal, aperture, light, face.`,
+              text: `This image is the main reference. Describe it so a different person can be photographed the same way. Costume must name the garment, color, pattern, drape, and visible jewelry. Pose must name how the body stands or sits, where the arms and hands are, and which way the head turns. Expression must be a detailed written description of the action only, long enough to reshoot it with no expression picture. Cover the mouth, how far it is open or whether it is closed, whether the lips are pressed or relaxed, whether teeth show and which teeth, the gaze and whether the lids are lowered, and the brows, including if one side differs. Do not describe the nose, jaw, face shape, skin, hair, or who the person is. ${expressionImage ? "A second image is attached only for the expression. Take the expression field from that second image, not from the main reference." : ""} Also read the lens and the light. Focal is an estimated full-frame focal length in millimetres, such as 35mm, 50mm, or 85mm. Aperture is an estimated f-stop, such as f/1.8 or f/4. Light must say soft or hard, and where it comes from. Also return face as the rectangle of the facial skin only, from forehead to chin and cheek to cheek, normalized 0 to 1 with origin at the top left, keys x, y, w, h. Do not include hair or the body in that rectangle. ${notes ? `Written overrides: ${notes}` : ""} Return JSON with keys environment, costume, pose, expression, camera, framing, focal, aperture, light, face.`,
             },
             { type: "image_url", image_url: { url: data.sceneDataUrl } },
+            ...(expressionImage
+              ? [{ type: "image_url" as const, image_url: { url: expressionImage } }]
+              : []),
           ],
         },
       ],
     },
-    20_000,
+    8_000,
   );
   if (!result.ok) throw new Error(result.error);
   const parsed = extractJson(messageText(result.json)) as Record<string, unknown>;
@@ -1095,7 +1527,10 @@ async function readPictureVariables(data: TakeInput): Promise<PictureRead> {
     environment: asText(parsed.environment, "the setting of the main reference"),
     costume: asText(parsed.costume, "the clothing of the main reference"),
     pose: asText(parsed.pose, "the pose of the main reference"),
-    expression: asText(parsed.expression, "the expression of the main reference"),
+    expression:
+      typeof parsed.expression === "string" && parsed.expression.trim()
+        ? parsed.expression.trim().slice(0, 700)
+        : "the expression of the main reference",
     camera: asText(parsed.camera, "the camera angle of the main reference"),
     framing: asText(parsed.framing, "the framing of the main reference"),
   };
@@ -1111,17 +1546,45 @@ async function readPictureVariables(data: TakeInput): Promise<PictureRead> {
   };
 }
 
-async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
+async function renderTake(
+  data: TakeInput,
+): Promise<{ ok: true; dataUrl: string; sent: string[]; held: string[] } | { ok: false; error: string }> {
   const continuing = Boolean(data.anchorDataUrl);
-  const read = continuing ? null : fallbackRead(data);
+  let read: PictureRead | null = null;
+  if (!continuing) {
+    try {
+      read = await readPictureVariables(data);
+    } catch {
+      read = fallbackRead(data);
+    }
+  }
   const scene = read?.scene;
   const several = data.people.length > 1;
   const faceLimit = several ? 1 : 3;
-  const people = data.people.map((person) => ({
-    ...person,
-    faceDataUrls: person.faceDataUrls.slice(0, faceLimit).map((url) => (person.faceWhole ? url : cropPersonaHead(url))),
-  }));
-  const scenePlate = continuing ? "" : coverReferenceFace(data.sceneDataUrl, read?.face ?? DEFAULT_FACE) || data.sceneDataUrl;
+  const people = data.people.map((person) => {
+    const fromSizes = person.sizes.match(/(\d+(?:\.\d+)?)\s*head-widths across/i);
+    const bust =
+      typeof person.bust === "number" && Number.isFinite(person.bust)
+        ? person.bust
+        : fromSizes
+          ? Number(fromSizes[1])
+          : null;
+    return {
+      ...person,
+      bust,
+      faceDataUrls: person.faceDataUrls.slice(0, faceLimit).map((url) => (person.faceWhole ? url : cropPersonaHead(url))),
+    };
+  });
+  const faceBox = read?.face ?? DEFAULT_FACE;
+  const coveredFace = continuing ? "" : coverReferenceFace(data.sceneDataUrl, faceBox) || data.sceneDataUrl;
+  const scenePlate = continuing
+    ? ""
+    : coverRect(coveredFace, {
+        x: Math.max(0, faceBox.x - faceBox.w * 0.85),
+        y: Math.min(0.5, faceBox.y + faceBox.h * 0.7),
+        w: Math.min(0.98, Math.max(0.72, faceBox.w * 3.4)),
+        h: Math.min(0.88, Math.max(0.5, faceBox.h * 3.8)),
+      }) || coveredFace;
   const images: string[] = [];
   const detail: string[] = [];
   const viewText = [scene?.camera, scene?.framing, data.note].filter(Boolean).join(" ");
@@ -1137,146 +1600,284 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       .sort((a, b) => b.score - a.score || a.index - b.index)
       .map((entry) => entry.body);
   }
-  function bodyLine(name: string, view: string) {
-    const label = bodyViewLabel(view) || "unmarked";
-    return `Image {slot} is the ${label} view of ${name}'s body. Match this photograph for upper-arm width, chest, waist, hip, glute, and thighs. Do not slim or enlarge those sizes. Do not copy the clothes or the pose. Do not use a body from the main reference or a costume picture.`;
+  function shapeOf(person: (typeof people)[number]) {
+    return bustWithPicture(
+      person.name,
+      person.bust,
+      person.bustShape,
+      person.cup,
+      person.sex,
+      person.glute,
+      person.gluteShape,
+      data.bustSend === "prompt",
+    );
   }
-  /** One slot that carries every face photo of this person. */
-  function addFace(person: (typeof people)[number]) {
-    const sheet = person.faceSheet;
-    if (sheet && sheet.count > 1) {
-      return add(
-        sheet.dataUrl,
-        `Image {slot} is a sheet of ${sheet.count} photographs of the same person, ${person.name}, from different angles. Study all ${sheet.count} together and count them equally. Build ${person.name}'s face so it agrees with every one of them. For the head angle in this photograph, follow the photographs on the sheet that are closest to that angle, and use the others to check the nose, jaw, cheekbones, ears, and hairline. Identity only. Ignore the clothes, light, backgrounds, and expressions on the sheet. Never show the sheet, a grid, or the same person twice.`,
-      );
+  function bustItem(person: (typeof people)[number]) {
+    if (data.bustSend === "prompt") return null;
+    if (person.sex === "male" || typeof person.bust !== "number" || !person.bustShape || !person.cup) return null;
+    const plate = bustPlate(person.bust, person.bustShape, person.cup);
+    if (!plate) return null;
+    const label = bustShapeLabel(person.bustShape);
+    return {
+      url: plate,
+      name: `${person.name} bust diagram`,
+      text:
+        `Image {slot} is a clothed fit card for ${person.name}, not a person and not something to draw. The wide mark is the front width of the bodice. The narrow mark is how far the clothed chest projects. It is ${label}, cup ${person.cup}. Match those two sizes. The person in the photograph stays fully clothed. Do not bare the chest.`,
+    };
+  }
+  function bodyItem(person: (typeof people)[number]) {
+    if (rankedBodies(person).length || person.bodySheet) held.push(`${person.name} body picture`);
+    return null;
+  }
+  function extraItems() {
+    const items: { url: string; text: string; name: string }[] = [];
+    if (!continuing) {
+      for (const person of people) {
+        if (person.costumeDataUrl) {
+          items.push({
+            url: person.costumeDataUrl,
+            name: `${person.name} costume`,
+            text: `only the costume for ${person.name}. Dress ${person.name} in this clothing and drape. Do not use a face or a body in this picture.`,
+          });
+        }
+      }
+      for (const item of data.overrides) {
+        if (!item.dataUrl || item.id === "expression") continue;
+        const use =
+          item.id === "environment"
+            ? "the place only. Do not copy a person from it."
+            : item.id === "pose"
+              ? "the pose only. Do not copy the face, body, or clothes."
+              : item.id === "camera"
+                ? "the camera angle only."
+                : "the framing only.";
+        const name =
+          item.id === "environment" ? "Place" : item.id === "pose" ? "Pose" : item.id === "camera" ? "Camera" : "Framing";
+        items.push({ url: item.dataUrl, name, text: use });
+      }
     }
+    for (const person of people) {
+      for (const item of person.defaults) {
+        if (!item.dataUrl) continue;
+        items.push({ url: item.dataUrl, name: item.name, text: defaultItemLine(person.name, item.name, item.note, item.scale) });
+      }
+    }
+    return items;
+  }
+  function place(leads: { url: string; text: string; name: string }[], extras: { url: string; text: string; name: string }[]) {
+    const sent: string[] = [];
+    const held: string[] = [];
+    const room = 5 - images.length;
+    const take = extras.length ? Math.max(0, Math.min(leads.length, room - 1)) : Math.min(leads.length, room);
+    const line = (text: string) => (text.startsWith("Image {slot}") ? text : `Image {slot} is ${text}`);
+    for (const item of leads.slice(0, take)) {
+      if (add(item.url, line(item.text))) sent.push(item.name);
+      else held.push(item.name);
+    }
+    const queued = [...leads.slice(take), ...extras].filter((item) => item.url);
+    const rest = queued.slice(0, 6);
+    held.push(...queued.slice(6).map((item) => item.name));
+    if (!rest.length || images.length >= 5) {
+      held.push(...rest.map((item) => item.name));
+      return { sent, held };
+    }
+    if (rest.length === 1) {
+      if (add(rest[0].url, line(rest[0].text))) sent.push(rest[0].name);
+      else held.push(rest[0].name);
+      return { sent, held };
+    }
+    const board = referenceBoard(rest.map((item) => item.url));
+    if (!board) {
+      for (const item of rest) {
+        if (add(item.url, line(item.text))) sent.push(item.name);
+        else held.push(item.name);
+      }
+      return { sent, held };
+    }
+    const panels = rest.map((item, index) => `Panel ${index + 1} is ${item.text.replace(/^Image \{slot\} is /, "")}`);
+    if (
+      add(
+        board,
+        `Image {slot} is a board of references, left to right, top to bottom. ${panels.join(" ")} Use each panel only for what it says. Do not draw the board, the panels, or a grid in the photograph.`,
+      )
+    ) {
+      sent.push(...rest.map((item) => `${item.name} (board)`));
+    } else {
+      held.push(...rest.map((item) => item.name));
+    }
+    return { sent, held };
+  }
+  function referenceBust() {
+    const lines = people.map((person) => shapeOf(person)).filter(Boolean);
+    const men = people.some((person) => person.sex === "male");
+    const women = people.some((person) => person.sex !== "male");
+    const word = women && !men ? "bust" : men && !women ? "chest and glute" : "body";
+    return lines.length
+      ? ` Do not copy the ${word} in this picture. The reference ${word} is covered because it is the wrong size. ${lines.join(" ")} ${data.bustSend === "prompt" ? "The bust is words only. No bust picture is attached. Do not draw a diagram." : "The bust diagram is the only bust size."} A closer or wider crop does not change it.`
+      : "";
+  }
+  /** The cover face, full size. A sheet of smaller angles is not a substitute. */
+  function addFace(person: (typeof people)[number]) {
+    const expressionSource = replaced.has("expression")
+      ? "The expression is the written override, not this photograph."
+      : "The expression is the written description, not this photograph.";
     const face = person.faceDataUrls[0];
     return face
-      ? add(face, `Image {slot} is the only face photograph of ${person.name}. Use it for identity only. Ignore its clothes, pose, place, and expression.`)
+      ? add(
+          face,
+          `Image {slot} is ${person.name}. Match this face exactly: the same face shape, eyes, nose, jaw, cheeks, ears, and skin. It must be recognizably this person, not a similar one. Ignore its clothes, pose, place, and expression. ${expressionSource}`,
+        )
       : false;
   }
-  /** One slot that carries every body photo of this person. */
-  function addBody(person: (typeof people)[number]) {
-    const sheet = person.bodySheet;
-    if (sheet && sheet.count > 1) {
-      const views = sheet.views.map((view) => (bodyViewLabel(view) || "unmarked").toLowerCase());
-      return add(
-        sheet.dataUrl,
-        `Image {slot} is a sheet of ${sheet.count} photographs of ${person.name}'s body${views.length ? `, in reading order: ${views.join(", ")}` : ""}. Study all of them together. Match upper-arm width, chest, waist, hip, glute, and thighs to every view, and follow the view closest to the camera angle in this photograph. Do not slim or enlarge those sizes. Do not copy the clothes or the poses. Never show the sheet or a grid. Do not use a body from the main reference or a costume picture.`,
-      );
-    }
-    const body = rankedBodies(person)[0];
-    return body ? add(body.dataUrl, bodyLine(person.name, body.view)) : false;
+  function addFaceSheet(person: (typeof people)[number]) {
+    const sheet = person.faceSheet;
+    if (!sheet || sheet.count < 2) return null;
+    return {
+      url: sheet.dataUrl,
+      name: `${person.name} face angles`,
+      text: `more angles of ${person.name}, only to check the nose, jaw, and ears. The full face photograph is the one to match. Do not average these into a different face. Identity only. Ignore every expression on this sheet.`,
+    };
   }
   const costumeOn = people.some((person) => person.costumeNote || person.costumeDataUrl);
   const replaced = new Set(data.overrides.map((item) => item.id));
   const checklist = [
     "Checklist. Run this before rendering. Do not render a photograph that fails any rule.",
     costumeOn
-      ? "Rule 1. Clothing comes only from each person's costume note or costume picture. Do not use the clothes in the main reference or in the persona photos."
-      : "Rule 1. Clothing comes only from the main reference. Do not use the clothes in the persona photos.",
+      ? "Rule 1. Clothing comes only from each person's costume note or costume picture. Do not use the clothes in the main reference, the persona photos, or a model default. A default picture contributes only its named item."
+      : "Rule 1. Clothing comes only from the main reference. Do not use the clothes in the persona photos or in a model default. A default picture contributes only its named item, such as a mangalsutra, and not the dress worn in that picture.",
     replaced.has("environment")
       ? "The place comes only from the environment override. Do not use the place in the main reference."
       : "The place comes from the main reference.",
     replaced.has("pose") ? "The pose comes only from the pose override." : "The pose comes from the main reference.",
     replaced.has("expression")
       ? "The expression comes only from the expression override."
-      : "The expression comes from the main reference image: the mouth, whether the teeth show, the gaze, and the brows. Do not copy the expression in a persona face photograph.",
-    replaced.has("camera") || replaced.has("framing")
-      ? "Camera angle and framing follow their overrides. Otherwise they follow the main reference."
-      : "Camera angle and framing come from the main reference.",
-    "Rule 2. Never use the reference image face. The face comes only from the persona, and agrees with every face photograph given of them, not just one.",
+      : "The expression comes from the written description of the main reference: the mouth, whether the teeth show, the gaze, and the brows. Do not copy the expression in a persona face photograph.",
+    replaced.has("camera") || replaced.has("framing") || data.framing !== "reference"
+      ? "Camera angle follows its override when one is on. Framing follows the camera framing switch when it is set, otherwise a framing override, otherwise the main reference. Lens and aperture follow the camera switch when they are set."
+      : data.lens || data.aperture != null
+        ? "Camera angle and framing come from the main reference. Lens and aperture follow the camera switch."
+        : "Camera angle and framing come from the main reference.",
+    "Rule 2. Never use the reference image face for identity. The expression is words only: the mouth, the teeth, the gaze, and the brows from the written description. Face shape, nose, jaw, cheeks, skin, and identity come only from the persona photographs.",
     "Rule 3. Never swap a face onto a picture. Rebuild the photograph.",
-    "Rule 4. Never use the reference image body. Build and proportions come only from the persona body photographs, all views together.",
+    "Rule 4. No body photograph is attached. Do not reproduce a stored body picture, its clothes, its pose, or its background. Bust, waist, hip, arms, and glute come only from the equations. The main reference's chest is covered because it is the wrong bust.",
     "Rule 5. Never use a face or a body from an override picture or a costume picture.",
   ].join(" ");
+  const sent: string[] = [];
+  const held: string[] = [];
+  for (const item of data.overrides) {
+    if (item.id === "expression" && item.dataUrl) held.push("Expression picture");
+  }
   if (continuing) {
-    add(
-      data.anchorDataUrl,
-      "Image {slot} is the selected photograph. Keep this person, clothes, jewelry, place, and light. Vary only the pose, expression, and camera angle.",
+    if (
+      add(
+        data.anchorDataUrl,
+        "Image {slot} is the selected photograph. Keep this person, clothes, jewelry, place, and light. Vary only the pose, expression, and camera angle." +
+          referenceBust(),
+      )
+    ) {
+      sent.push("Selected photograph");
+    }
+    for (const person of people) {
+      if (addFace(person)) sent.push(`${person.name} face`);
+    }
+    const packed = place(
+      people.flatMap((person) => [bodyItem(person), bustItem(person)].filter((item): item is NonNullable<typeof item> => Boolean(item))),
+      extraItems(),
     );
-    // A new camera angle shows sides of the face and body the selected photograph can't.
-    for (const person of people) addFace(person);
-    for (const person of people) addBody(person);
+    sent.push(...packed.sent);
+    held.push(...packed.held);
   } else {
     const skip = [
       costumeOn ? "clothing" : "",
       replaced.has("environment") ? "place" : "",
       replaced.has("pose") ? "pose" : "",
       replaced.has("expression") ? "expression" : "",
+      data.framing !== "reference" ? "crop" : "",
+      data.lens ? "lens and perspective" : "",
+      data.aperture != null ? "depth of field" : "",
     ].filter(Boolean);
-    add(
-      scenePlate,
-      `Image {slot} is the main reference. Use it only for what was not overridden. Do not use its face or its body.${skip.length ? ` Do not use its ${skip.join(", ")}.` : ""} Its face is covered and must not be reconstructed.`,
-    );
-    for (const person of people) {
-      addFace(person);
-    }
-    for (const person of people) {
-      if (costumeOn && several) break;
-      addBody(person);
-    }
-    for (const person of people) {
-      if (!person.costumeDataUrl) continue;
+    if (
       add(
-        person.costumeDataUrl,
-        `Image {slot} is only the costume for ${person.name}. Dress ${person.name} in this clothing, jewelry, and drape. Ignore the clothes in the main reference. Do not use any face or body in this picture.`,
-      );
-    }
-    for (const item of data.overrides) {
-      if (!item.dataUrl) continue;
-      const use =
-        item.id === "environment"
-          ? "the place only. Use this setting instead of the main reference. Do not copy a person from it."
-          : item.id === "pose"
-            ? "the pose only. Match the stance and the arms. Do not copy the face, body, or clothes."
-            : item.id === "expression"
-              ? "the expression only. Match the action, not the identity."
-              : item.id === "camera"
-                ? "the camera angle only."
-                : "the framing only.";
-      add(item.dataUrl, `Image {slot} is ${use}`);
-    }
-    if (costumeOn && several) {
-      for (const person of people) addBody(person);
+        scenePlate,
+        `Image {slot} is the main reference. Use it for what was not overridden. Do not use its face for identity. Its face and its chest are covered. Paint a new bust in the covered area from the bust lock. Do not restore the bust that was covered.${skip.length ? ` Do not use its ${skip.join(", ")}.` : ""}${referenceBust()}`,
+      )
+    ) {
+      sent.push("Main reference");
     }
     for (const person of people) {
-      for (const item of person.defaults) {
-        if (!item.dataUrl) continue;
-        add(
-          item.dataUrl,
-          `Image {slot} is only ${person.name}'s ${item.name}. Use that item exactly. Do not copy a face or a body from it.`,
-        );
-      }
+      if (addFace(person)) sent.push(`${person.name} face`);
     }
-    // Room left over goes to a larger copy of a photo that is already on a sheet.
+    const packed = place(
+      people.flatMap((person) => [bodyItem(person), bustItem(person)].filter((item): item is NonNullable<typeof item> => Boolean(item))),
+      [...people.flatMap((person) => {
+        const sheet = addFaceSheet(person);
+        return sheet ? [sheet] : [];
+      }), ...extraItems()],
+    );
+    sent.push(...packed.sent);
+    held.push(...packed.held);
+  }
+  if (data.bustSend === "prompt") {
     for (const person of people) {
-      if (person.faceSheet && person.faceSheet.count > 1 && person.faceDataUrls[0]) {
-        add(
-          person.faceDataUrls[0],
-          `Image {slot} is a larger copy of one photograph from ${person.name}'s face sheet, for skin and fine detail. It does not outrank the other angles. Do not force its head angle onto this photograph.`,
-        );
+      if (person.sex !== "male" && person.bustShape && person.cup) {
+        sent.push(`${person.name} bust, words`);
+        held.push(`${person.name} bust diagram`);
       }
     }
   }
+  const cameraSent = [
+    data.framing === "professional"
+      ? (SHOTS.find((item) => item.id === data.shot)?.label ?? "Professional")
+      : data.framing === "amateur"
+        ? "Amateur framing"
+        : "",
+    data.lens ? `${data.lens}mm` : "",
+    data.aperture != null ? `f/${data.aperture}` : "",
+  ].filter(Boolean);
+  if (cameraSent.length) sent.push(`Camera ${cameraSent.join(", ")}`);
+  const shotRefs = { sent, held };
   const countLine = several
-    ? `Create a new photograph of exactly ${people.length} adults: ${people.map((person) => person.name).join(" and ")}. Never swap a face onto image 1. Rebuild both people.`
-    : "Create a new photograph of one adult. Never swap a face onto image 1. Rebuild the person.";
+    ? `Create a new photograph of exactly ${people.length} adults: ${people.map((person) => person.name).join(" and ")}. Build each face from that person's face photograph so they are the same person. Do not use the face in image 1.`
+    : "Create a new photograph of one adult. Build the face from the face photograph so it is the same person. Do not use the face in image 1.";
   const interaction =
     several && data.interaction
       ? interactionLine(data.interaction)
       : "";
   const lines = [
-    ...(continuing ? [] : [checklist]),
     ...(continuing
       ? [
-          "Create one new photograph that is a variation of the selected image, later in the same scene. Not a new place and not a new person. Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.",
+          "Create one new photograph that is a variation of the selected image, later in the same scene. Not a new place and not a new person. " +
+            sensitivityText(data.sensitivity) +
+            " Natural micro pores. No extra people, no text, no watermark.",
           ...detail,
-          "The clothes, jewelry, place, and light come only from the selected image. The person is the same person: their face and body must agree with the selected image and with every one of their own photographs, at whatever angle this one is taken from. Change the pose, the expression, and the camera angle.",
+          "The clothes, jewelry, place, and light come only from the selected image. The person is the same person: their face, bust, and body must agree with the measured sizes and with every one of their own photographs, at whatever angle this one is taken from. Change the pose, the expression, and the camera angle.",
+          people.map((person) => person.sizes).filter(Boolean).join(" "),
+          people
+            .map((person) =>
+              defaultScaleLock(
+                person.name,
+                person.defaults.filter((item) => item.dataUrl),
+              ),
+            )
+            .filter(Boolean)
+            .join(" "),
           data.note ? `Which moment to take: ${data.note}` : "Choose a different candid moment in this same scene.",
         ]
       : [
-          `${countLine} Fully clothed. Tasteful. No nudity. Natural micro pores. No extra people, no text, no watermark.`,
+          `Identity lock. ${people.map((person) => person.name).filter(Boolean).join(" and ") || "The model"} must match their own face photographs: the face shape, the nose, the jaw, the cheeks, the ears, the skin, and the hair. Do not borrow a face from the main reference.`,
+          `Expression lock. There is no expression picture. Put this written expression on the model's own face, and do not take an expression from a persona photograph: ${scene?.expression}.`,
+          `${people.some((person) => person.sex === "male") && !people.some((person) => person.sex !== "male") ? "Body lock." : "Bust lock."} ${people.map((person) => bustWithPicture(person.name, person.bust, person.bustShape, person.cup, person.sex, person.glute, person.gluteShape, data.bustSend === "prompt")).filter(Boolean).join(" ") || "Build the body from the equations only."} No body photograph is attached. Do not copy one. Do not take the body from the main reference. Its chest is covered because that shape is wrong.`,
+          people
+            .map((person) =>
+              defaultScaleLock(
+                person.name,
+                person.defaults.filter((item) => item.dataUrl || item.note),
+              ),
+            )
+            .filter(Boolean)
+            .join(" "),
+          `${countLine} ${sensitivityText(data.sensitivity)} Natural micro pores. No extra people, no text, no watermark.`,
+          people.map((person) => person.sizes).filter(Boolean).join(" "),
           ...detail,
           `Place, shared by everyone: ${scene?.environment}. ${people
             .map((person) =>
@@ -1284,20 +1885,22 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
                 ? `Dress only ${person.name} in their costume: ${person.costumeNote || "the clothing in their costume picture"}. Do not use the clothes in the main reference.`
                 : `Dress ${person.name} in the costume of the main reference: ${scene?.costume}.`,
             )
-            .join(" ")} Use this pose unless an interaction below changes how they relate: ${scene?.pose}. ${replaced.has("expression") ? `Expression override: ${scene?.expression}.` : `Expression, taken from the main reference image, not from the persona photographs: ${scene?.expression}.`} Camera: ${scene?.camera}. Framing: ${scene?.framing}. Lens: ${read?.focal}, at ${read?.aperture}. ${data.light === "reference" ? `Light: ${read?.light}.` : "Light: use the light switch, not the light in the reference."}`,
+            .join(" ")} Use this pose unless an interaction below changes how they relate: ${scene?.pose}. Expression, in words only, not from any picture and not from the persona photographs: ${scene?.expression}. ${cameraInstruction(data) || `Camera, framing, lens, and aperture stay with the main reference. Camera: ${scene?.camera}. Framing: ${scene?.framing}. Lens: ${read?.focal}. Aperture: ${read?.aperture}.`} ${data.light === "reference" ? `Light: ${read?.light}.` : "Light: use the light switch, not the light in the reference."}`,
           people.map((person) => `${person.name} measurements: ${person.imagePrompt}`).join(" "),
-          "Body size lock. Upper arm, chest, waist, hip, glute, and thighs come only from the persona body photographs and the measured sizes. Do not borrow them from the main reference or a costume picture.",
           interaction,
           data.note ? `Extra note. It must not break the checklist: ${data.note}` : "No extra note.",
         ].filter(Boolean)),
-    ...(continuing ? [] : [checklist]),
+    ...(continuing ? [] : []),
   ];
   if (data.realistic) lines.push(REALISTIC_LOOK);
+  const cameraLine = cameraInstruction(data);
   if (data.amateur) lines.push(AMATEUR_CAMERA);
   if (data.bio) lines.push(BIO_REALISM);
   if (data.photo) lines.push(PHOTO_REALISM);
-  if (!continuing && data.light !== "reference") lines.push(LIGHT_LOOK[data.light]);
-  if (!continuing && data.light === "studio") lines.push(RATIO_LOOK[data.lightRatio]);
+  if (!continuing) {
+    const look = lightInstruction(data);
+    if (look) lines.push(look);
+  }
   lines.push(ORDINARY_PHOTO);
   if (!continuing) {
     const keep = [
@@ -1315,18 +1918,73 @@ async function renderTake(data: TakeInput): Promise<{ ok: true; dataUrl: string 
       "The persona photographs are only for the face and the body. Do not take their clothes, places, light, or poses. The variation stays in this same scene.",
     );
   }
+  if (!continuing) {
+    lines.push(
+      "The finished photograph is a clothed fashion photograph. The costume covers the chest. Do not generate nudity, a bare chest, or a copy of a measurement card.",
+    );
+  }
+  if (cameraLine) {
+    const dropped = [
+      data.framing !== "reference" ? "crop" : "",
+      data.lens ? "lens and perspective" : "",
+      data.aperture != null ? "depth of field" : "",
+    ].filter(Boolean);
+    lines.push(
+      `Camera lock. This wins over the reference photograph and over every earlier line. ${cameraLine} Do not keep the reference photograph's ${dropped.join(" or ")}.`,
+    );
+  }
+  if (!continuing) {
+    const locked = [
+      costumeOn
+        ? ""
+        : `Costume stays the main reference: ${scene?.costume || "the clothes in the main reference"}. Same garments, colour, neckline, fabric, jewelry, and layers. Do not add or remove a jacket, blazer, coat, or any other layer. The covered chest is only the bust volume. Paint this same garment back over it.`,
+      replaced.has("environment")
+        ? ""
+        : `Environment stays the main reference: ${scene?.environment || "the place in the main reference"}. Do not change the room, the window, or the background.`,
+      replaced.has("pose")
+        ? ""
+        : `Pose stays the main reference: ${scene?.pose || "the pose in the main reference"}. Same stance, arms, hands, and head turn.`,
+      replaced.has("expression")
+        ? ""
+        : `Expression stays the written reference, not a face photograph: ${scene?.expression || "the expression in the main reference"}.`,
+      cameraLine
+        ? ""
+        : `Camera stays the main reference. Angle: ${scene?.camera || "the reference angle"}. Framing: ${scene?.framing || "the reference crop"}. Lens: ${read?.focal || "the reference lens"}. Aperture: ${read?.aperture || "the reference aperture"}. Do not restage the crop.`,
+      data.light === "reference"
+        ? `Lighting stays the main reference: ${read?.light || "the light in the main reference"}. Do not add a studio, a flash, or a different time of day.`
+        : "",
+    ].filter(Boolean);
+    if (locked.length) {
+      lines.push(
+        `Reference lock. Where a control is not overridden, it follows the main reference. ${locked.join(" ")} This does not change the bust size or shape.`,
+      );
+    }
+  }
+  if (data.bustSend === "prompt") {
+    const looks = people
+      .map((person) =>
+        typeof person.bust === "number" ? bustLook(person.bust, person.bustShape, person.cup) : "",
+      )
+      .filter(Boolean);
+    if (looks.length) {
+      lines.push(
+        `Bust lock. This wins over the reference, the costume, and every earlier line, including any equation. ${looks.join(" ")} If a picture shows a different bust, that picture is wrong. Rebuild the clothed bust to this shape and this cup.`,
+      );
+    }
+  }
   const payload = {
     model: "grok-imagine-image-2.0",
     prompt: lines.join(" "),
-    images: images.map((url) => ({ type: "image_url", url })),
+    images: images.slice(0, 5).map((url) => ({ type: "image_url", url })),
     aspect_ratio: data.aspect,
     resolution: "1k",
     quality: "low",
-    response_format: "url",
+    response_format: "b64_json",
     n: 1,
   };
   const first = await editPhotograph(payload);
-  return first;
+  if (!first.ok) return first;
+  return { ok: true, dataUrl: first.dataUrl, sent: shotRefs.sent, held: shotRefs.held };
 }
 
 function interactionLine(value: string): string {
@@ -1351,14 +2009,24 @@ async function editPhotograph(payload: {
   response_format: string;
   n: number;
 }): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
-  let result = await xai("/images/edits", payload, 70_000);
-  if (!result.ok && /GEN-429|GEN-5\d\d|fetch failed|GEN-NET/i.test(result.error) && !/timeout|abort/i.test(result.error)) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    result = await xai("/images/edits", payload, 70_000);
+  let result = await xai("/images/edits", payload, 45_000);
+  if (!result.ok && /GEN-429|GEN-5\d\d|fetch failed|GEN-NET/i.test(result.error)) {
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    result = await xai("/images/edits", payload, 45_000);
+  }
+  if (!result.ok && /content-moderated|moderat/i.test(result.error)) {
+    result = await xai(
+      "/images/edits",
+      {
+        ...payload,
+        prompt: `${payload.prompt} Fully clothed. The costume covers the chest. Non-explicit. No nudity and no bare chest.`,
+      },
+      45_000,
+    );
   }
   if (!result.ok && /response_format|unknown|invalid/i.test(result.error)) {
     const { response_format: _ignored, ...rest } = payload;
-    result = await xai("/images/edits", rest, 150_000);
+    result = await xai("/images/edits", rest, 45_000);
   }
   if (!result || !("ok" in result)) {
     return { ok: false, error: coded("NET", "The image service timed out before the photograph was finished.") };
@@ -1381,9 +2049,204 @@ async function editPhotograph(payload: {
   }
 }
 
+const FACE_PREPARE = ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9"] as const;
+
+const FACE_KEEP =
+  "This is a reference photo of one real person. Keep the same person, the same face, expression, moles, asymmetry, hair, clothes, background, and framing. Do not smooth the skin. Do not beautify. Do not change any feature. Do not add or remove anything.";
+
+/** A larger or cleaner copy of a face photo. The person stays the same. */
+export const prepareFace = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Missing photo.");
+    const record = input as { image?: unknown; mode?: unknown; aspect?: unknown };
+    const image = assertDataUrl(typeof record.image === "string" ? record.image : "", "The face");
+    const mode = record.mode === "upscale" || record.mode === "clean" ? record.mode : "";
+    if (!mode) throw new Error("Choose upscale or clean up.");
+    const aspect = FACE_PREPARE.includes(record.aspect as (typeof FACE_PREPARE)[number])
+      ? (record.aspect as (typeof FACE_PREPARE)[number])
+      : "3:4";
+    return { image, mode, aspect };
+  })
+  .handler(async ({ data, context }) => {
+    const { charge, refund } = await import("@/lib/take/usage.server");
+    const entry = crypto.randomUUID();
+    const allowed = await charge(context.userId, "help", entry);
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
+    const prompt =
+      data.mode === "upscale"
+        ? `${FACE_KEEP} Make a larger, sharper copy, using only detail that was already in the photo.`
+        : `${FACE_KEEP} Remove blur, noise, and compression. Leave everything else untouched.`;
+    const payload = {
+      model: "grok-imagine-image-2.0",
+      prompt,
+      images: [{ type: "image_url", url: data.image }],
+      aspect_ratio: data.aspect,
+      resolution: data.mode === "upscale" ? "2k" : "1k",
+      quality: "medium",
+      response_format: "url",
+      n: 1,
+    };
+    let result = await editPhotograph(payload);
+    if (!result.ok && data.mode === "upscale") {
+      result = await editPhotograph({ ...payload, resolution: "1k" });
+    }
+    if (!result.ok) {
+      await refund(context.userId, entry);
+      return result;
+    }
+    return result;
+  });
+
+function dataUrlBytes(value: string): Uint8Array {
+  const binary = atob(value.slice(value.indexOf(",") + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+/** Words spoken in the selected part, with times counted from its start. */
+async function transcribeSpeech(audio: string): Promise<string> {
+  const apiKey = process.env.XAI_API_KEY;
+  if (!apiKey) return "";
+  try {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([Uint8Array.from(dataUrlBytes(audio))], { type: "audio/wav" }),
+      "speech.wav",
+    );
+    form.append("model", "grok-voice-transcribe-2.0");
+    const response = await fetch("https://api.x.ai/v1/stt", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(40_000),
+    });
+    if (!response.ok) return "";
+    const json = (await response.json()) as {
+      text?: unknown;
+      words?: { text?: unknown; start?: unknown; end?: unknown }[];
+    };
+    const lines: string[] = [];
+    let group: string[] = [];
+    let start = 0;
+    let end = 0;
+    for (const word of json.words ?? []) {
+      const text = typeof word.text === "string" ? word.text.trim() : "";
+      if (!text) continue;
+      if (!group.length) start = Number(word.start) || 0;
+      group.push(text);
+      end = Number(word.end) || start;
+      if (group.length >= 8) {
+        lines.push(`${start.toFixed(1)}–${end.toFixed(1)}s ${group.join(" ")}`);
+        group = [];
+      }
+    }
+    if (group.length) lines.push(`${start.toFixed(1)}–${end.toFixed(1)}s ${group.join(" ")}`);
+    if (lines.length) return lines.join("\n").slice(0, 1800);
+    return typeof json.text === "string" ? json.text.trim().slice(0, 1800) : "";
+  } catch {
+    return "";
+  }
+}
+
+/** A shot list for the marked part of a reference video. The person in it is not described. */
+export const readShotList = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!input || typeof input !== "object") throw new Error("Missing video.");
+    const record = input as { from?: unknown; to?: unknown; frames?: unknown; audio?: unknown };
+    const from = Number(record.from);
+    const to = Number(record.to);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to - from < 0.2 || to - from > 15) {
+      throw new Error("Mark the part of the video to read.");
+    }
+    const frames = Array.isArray(record.frames)
+      ? record.frames
+          .map((item) => {
+            if (!item || typeof item !== "object") return null;
+            const row = item as { at?: unknown; image?: unknown };
+            const at = Number(row.at);
+            const image = typeof row.image === "string" ? row.image : "";
+            if (!Number.isFinite(at) || !image.startsWith("data:image/")) return null;
+            return { at, image: assertDataUrl(image, "A frame") };
+          })
+          .filter((item) => item !== null)
+          .slice(0, 5)
+      : [];
+    if (frames.length < 2) throw new Error("Couldn’t read that part of the video.");
+    const audio =
+      typeof record.audio === "string" &&
+      record.audio.startsWith("data:audio/wav") &&
+      record.audio.length < 1_600_000
+        ? record.audio
+        : "";
+    return { from, to, frames, audio };
+  })
+  .handler(async ({ data, context }) => {
+    const { charge, refund } = await import("@/lib/take/usage.server");
+    const entry = crypto.randomUUID();
+    const allowed = await charge(context.userId, "help", entry);
+    if (!allowed.ok) return { ok: false as const, error: allowed.error };
+    const spoken = data.audio ? await transcribeSpeech(data.audio) : "";
+    const span = Math.round((data.to - data.from) * 10) / 10;
+    const result = await xai(
+      "/chat/completions",
+      {
+        model: "grok-4.5",
+        temperature: 0.2,
+        max_tokens: 900,
+        messages: [
+          {
+            role: "system",
+            content:
+              'You turn a short video into a shot list for a different person to perform. Reply with JSON only: {"shots":[{"from":0,"to":2,"description":"","action":"","dialogue":"","camera":""}]}. from and to are seconds from the start of this part. Cover the whole part, with no gaps and no overlap. Start a new shot when the action or the camera changes. Use one shot if nothing changes. At most 6 shots. description is the place, the clothes, and the light, in one sentence. Do not describe a face, age, or who the person is. action is what the body does. dialogue is only words from the transcript that fall in that shot, or empty. Do not invent speech. camera is the angle and the move.',
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `This part is ${span} seconds. The stills follow, each labeled with its time from the start of this part. ${
+                  spoken
+                    ? `Spoken words, with times counted from the start of this part:\n${spoken}`
+                    : "No speech was heard, so leave every dialogue empty."
+                }`,
+              },
+              ...data.frames.flatMap((frame) => [
+                {
+                  type: "text" as const,
+                  text: `Still at ${Math.max(0, frame.at - data.from).toFixed(1)} seconds.`,
+                },
+                { type: "image_url" as const, image_url: { url: frame.image } },
+              ]),
+            ],
+          },
+        ],
+      },
+      45_000,
+    );
+    if (!result.ok) {
+      await refund(context.userId, entry);
+      return { ok: false as const, error: result.error };
+    }
+    try {
+      const shots = shotsFromReading(extractJson(messageText(result.json)), data.to - data.from);
+      if (!shots.length) {
+        await refund(context.userId, entry);
+        return { ok: false as const, error: "Couldn’t find shots in that part. Try again." };
+      }
+      return { ok: true as const, shots };
+    } catch (error) {
+      await refund(context.userId, entry);
+      return { ok: false as const, error: errorMessage(error, "Couldn’t read a shot list from that part.") };
+    }
+  });
+
 type ShootJob =
   | { status: "running"; at: number }
-  | { status: "ready"; dataUrl: string; at: number }
+  | { status: "ready"; dataUrl: string; sent: string[]; held: string[]; at: number }
   | { status: "error"; error: string; at: number }
   | { status: "stopped"; at: number };
 
@@ -1526,7 +2389,7 @@ export const beginTake = createServerFn({ method: "POST" })
           shootJobs.set(
             key,
             result.ok
-              ? { status: "ready", dataUrl: result.dataUrl, at: Date.now() }
+              ? { status: "ready", dataUrl: result.dataUrl, sent: result.sent ?? [], held: result.held ?? [], at: Date.now() }
               : { status: "error", error: result.error, at: Date.now() },
           );
         })
@@ -1568,7 +2431,7 @@ export const readTake = createServerFn({ method: "POST" })
     if (!job) return { missing: true as const };
     if (job.status === "running") return { status: "running" as const };
     if (job.status === "stopped") return { status: "stopped" as const };
-    if (job.status === "ready") return { status: "ready" as const, dataUrl: job.dataUrl };
+    if (job.status === "ready") return { status: "ready" as const, dataUrl: job.dataUrl, sent: job.sent, held: job.held };
     return { status: "error" as const, error: job.error };
   });
 
@@ -1612,33 +2475,127 @@ async function downloadVideo(url: string): Promise<string> {
   return bytesToDataUrl(bytes, mime.startsWith("video/") ? mime : "video/mp4");
 }
 
+/** What the reference video is doing, so a different person can perform it. The picture is not sent on. */
+async function readReferenceMotion(image: string): Promise<string> {
+  const result = await xai(
+    "/chat/completions",
+    {
+      model: "grok-4.5",
+      temperature: 0.1,
+      max_tokens: 320,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You describe a moment from a video so it can be performed by a different person. Reply with JSON only. Do not describe a face, hair, skin, age, ethnicity, or identity. Expression means only the action of the mouth, teeth, gaze, and brows.",
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "This is one moment from a reference video. Describe the action so someone else can do it. motion: what the body is doing and how it is moving. expression: a detailed description of the mouth, how far it is open, whether teeth show, the gaze, and the brows. No expression picture will be sent, so the words must be enough. camera: angle and move. costume: garment, color, pattern, drape, jewelry. place: the setting and the light. Do not say who the person is. Return JSON with keys motion, expression, camera, costume, place.",
+            },
+            { type: "image_url", image_url: { url: image } },
+          ],
+        },
+      ],
+    },
+    20_000,
+  );
+  if (!result.ok) return "";
+  const parsed = extractJson(messageText(result.json)) as Record<string, unknown>;
+  const motion = asText(parsed.motion, "");
+  const expression = asText(parsed.expression, "");
+  const camera = asText(parsed.camera, "");
+  const costume = asText(parsed.costume, "");
+  const place = asText(parsed.place, "");
+  return [
+    motion ? `Motion, taken from the reference video: ${motion}.` : "",
+    expression ? `Expression, taken from the reference video and not from any face photograph: ${expression}.` : "",
+    camera ? `Camera, taken from the reference video: ${camera}.` : "",
+    costume ? `Clothes, taken from the reference video: ${costume}.` : "",
+    place ? `Place and light, taken from the reference video: ${place}.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export const beginClip = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Missing clip.");
-    const record = input as { prompt?: unknown; image?: unknown; end?: unknown; duration?: unknown; references?: unknown };
+    const record = input as {
+      prompt?: unknown;
+      image?: unknown;
+      end?: unknown;
+      duration?: unknown;
+      references?: unknown;
+      pin?: unknown;
+      guide?: unknown;
+    };
     const prompt = typeof record.prompt === "string" ? record.prompt.trim().slice(0, 4000) : "";
     if (!prompt) throw new Error("Add a line for the motion, or a script.");
-    const image = typeof record.image === "string" ? assertDataUrl(record.image, "Start frame") : "";
-    if (!image) throw new Error("Choose a start photograph.");
+    const pin = record.pin !== false;
+    const image =
+      typeof record.image === "string" && record.image ? assertDataUrl(record.image, "Start frame") : "";
+    if (pin && !image) throw new Error("Choose a start photograph.");
     const end = typeof record.end === "string" && record.end ? assertDataUrl(record.end, "End frame") : "";
+    const guide =
+      typeof record.guide === "string" && record.guide.startsWith("data:image/")
+        ? assertDataUrl(record.guide, "The reference")
+        : "";
     const references = Array.isArray(record.references)
       ? record.references
           .filter((item): item is string => typeof item === "string" && item.startsWith("data:image/"))
           .slice(0, 7)
           .map((url) => assertDataUrl(url, "Reference"))
       : [];
+    if (!pin && !references.length) throw new Error("Choose a model who has a face photo.");
     const asked = Math.round(Number(record.duration));
     const duration = asked >= 1 && asked <= 15 ? asked : 10;
-    return { prompt, image, end, duration, references };
+    return { prompt, image, end, duration, references, pin, guide };
   })
   .handler(async ({ data, context }) => {
     const { charge, fileClip, refund } = await import("@/lib/take/usage.server");
     const entry = crypto.randomUUID();
     const allowed = await charge(context.userId, "clip", entry);
     if (!allowed.ok) return { ok: false as const, error: allowed.error };
+    let prompt = data.prompt;
+    if (data.guide) {
+      const read = await readReferenceMotion(data.guide).catch(() => "");
+      if (read) prompt = `${prompt} ${read}`.slice(0, 4000);
+    }
+    if (!data.pin) {
+      const bare = {
+        prompt,
+        duration: data.duration,
+        resolution: "720p",
+        aspect_ratio: "9:16",
+        reference_images: data.references.map((url) => ({ url })),
+      };
+      let result = await xai("/videos/generations", { model: "grok-imagine-video-1.5", ...bare }, 60_000);
+      if (!result.ok && data.references.length > 4 && /reference|unknown|extra|invalid|too many/i.test(result.error)) {
+        result = await xai(
+          "/videos/generations",
+          { model: "grok-imagine-video-1.5", ...bare, reference_images: data.references.slice(0, 4).map((url) => ({ url })) },
+          60_000,
+        );
+      }
+      if (!result.ok) {
+        await refund(context.userId, entry);
+        return { ok: false as const, error: result.error };
+      }
+      const requestId = requestIdOf(result.json);
+      if (!requestId) {
+        await refund(context.userId, entry);
+        return { ok: false as const, error: coded("FAIL", "The video service didn’t start.") };
+      }
+      await fileClip(context.userId, entry, requestId);
+      return { ok: true as const, requestId };
+    }
     const base = {
-      prompt: data.prompt,
+      prompt,
       duration: data.duration,
       resolution: "720p",
       aspect_ratio: "9:16",
@@ -1693,21 +2650,29 @@ export const editClip = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Missing clip.");
-    const record = input as { prompt?: unknown; video?: unknown };
-    const prompt = typeof record.prompt === "string" ? record.prompt.trim().slice(0, 800) : "";
+    const record = input as { prompt?: unknown; video?: unknown; follow?: unknown };
+    const follow = record.follow === true;
+    let prompt = typeof record.prompt === "string" ? record.prompt.trim() : "";
+    if (follow) {
+      prompt = `Take the expression from this reference video and do not replace it: the mouth, whether the teeth show, the gaze, and the brows. ${prompt}`;
+    }
+    prompt = prompt.slice(0, 800);
     const video = typeof record.video === "string" ? record.video.trim() : "";
     if (!prompt) throw new Error("Write what to change.");
     if (!video.startsWith("data:video/")) throw new Error("That clip can’t be edited.");
     if (video.length > 12_000_000) throw new Error("That clip is too long to edit. Use a clip of about 8 seconds.");
-    return { prompt, video };
+    return { prompt, video, follow };
   })
   .handler(async ({ data, context }) => {
     const { charge, fileClip, refund } = await import("@/lib/take/usage.server");
     const entry = crypto.randomUUID();
     const allowed = await charge(context.userId, "clip", entry);
     if (!allowed.ok) return { ok: false as const, error: allowed.error };
+    const tail = data.follow
+      ? "Expression stays that of this reference video. Follow its motion, timing, and camera."
+      : "Change only what this asks. Keep the same person, face, body, and everything else.";
     const payload = {
-      prompt: `${data.prompt} Change only what this asks. Keep the same person, face, body, and everything else.`,
+      prompt: `${data.prompt} ${tail}`,
       video: { url: data.video },
     };
     let result = await xai("/videos/edits", { model: "grok-imagine-video", ...payload }, 60_000);

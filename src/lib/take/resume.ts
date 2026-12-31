@@ -21,8 +21,8 @@ function install() {
     emit();
   };
   document.addEventListener("visibilitychange", wake);
-  window.addEventListener("pageshow", wake);
-  window.addEventListener("focus", wake);
+  window.addEventListener("pageshow", () => emit());
+  window.addEventListener("focus", () => emit());
 }
 
 export function onResume(listener: Listener): () => void {

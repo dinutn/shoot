@@ -1,3 +1,5 @@
+import type { BodyForm } from "@/lib/take/types";
+
 export async function fileToJpegBlob(file: Blob, maxEdge = 1600, quality = 0.86): Promise<Blob> {
   let bitmap: ImageBitmap;
   try {
@@ -177,8 +179,9 @@ export async function viewSheet(
     try {
       // Faces lose the clothes below them, the same cut a single face photo gets,
       // unless the person already cropped them.
+      const tall = bitmap.height > bitmap.width * 1.2;
       const from =
-        kind === "face" && !whole[index]
+        kind === "face" && !whole[index] && tall
           ? { x: bitmap.width * 0.12, w: bitmap.width * 0.76, h: bitmap.height * 0.62 }
           : { x: 0, w: bitmap.width, h: bitmap.height };
       const scale = Math.min(cell.w / from.w, cell.h / from.h);
@@ -236,6 +239,116 @@ export async function blobToApiDataUrl(blob: Blob): Promise<string> {
     return blobToDataUrl(smaller);
   }
   return dataUrl;
+}
+
+/** A flat front-and-side outline from the measured sizes. Drawn here, not by the image model. */
+export function bodyOutline(form: BodyForm): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 880;
+  canvas.height = 1040;
+  const context = canvas.getContext("2d");
+  if (!context) return Promise.reject(new Error("Couldn’t draw the body diagram."));
+  const ink = context;
+  ink.fillStyle = "#f3efe7";
+  ink.fillRect(0, 0, canvas.width, canvas.height);
+  ink.fillStyle = "#1c1915";
+  const unit = 108;
+  const top = 36;
+  const y = (heads: number) => top + heads * unit;
+  const bust = form.chest / 2;
+  const waist = form.waist / 2;
+  const hip = form.hip / 2;
+  const thigh = Math.min(form.thigh, hip * 0.96);
+  const arm = form.upperArm;
+
+  function fill(cx: number, points: [number, number][]) {
+    ink.beginPath();
+    points.forEach(([x, heads], index) => {
+      const px = cx + x * unit;
+      const py = y(heads);
+      if (index === 0) ink.moveTo(px, py);
+      else ink.lineTo(px, py);
+    });
+    ink.closePath();
+    ink.fill();
+  }
+
+  const front = 250;
+  fill(front, [
+    [0, 0.02],
+    [0.46, 0.08],
+    [0.5, 0.62],
+    [0.4, 1.12],
+    [0.18, 1.34],
+    [bust + 0.04, 1.62],
+    [bust, 2.2],
+    [bust, 2.85],
+    [waist, 3.95],
+    [hip, 5.05],
+    [0.05, 5.42],
+    [-0.05, 5.42],
+    [-hip, 5.05],
+    [-waist, 3.95],
+    [-bust, 2.85],
+    [-bust, 2.2],
+    [-(bust + 0.04), 1.62],
+    [-0.18, 1.34],
+    [-0.4, 1.12],
+    [-0.5, 0.62],
+    [-0.46, 0.08],
+  ]);
+  for (const side of [-1, 1]) {
+    const outer = side * (bust + arm);
+    const inner = side * (bust + 0.03);
+    fill(front, [
+      [inner, 1.72],
+      [outer, 1.78],
+      [outer * 0.98, 4.15],
+      [inner, 4.15],
+    ]);
+    const legOuter = side * hip;
+    const legInner = side * Math.max(0.05, hip - thigh);
+    fill(front, [
+      [legInner, 5.38],
+      [legOuter, 5.38],
+      [legOuter * 0.86, 8.05],
+      [legInner * 0.7, 8.05],
+    ]);
+  }
+
+  const sideX = 640;
+  const forward = Math.min(0.5, form.chest * 0.16);
+  const back = form.glute;
+  const leg = Math.min(form.thigh, back);
+  fill(sideX, [
+    [0, 0.02],
+    [-0.48, 0.2],
+    [-0.5, 0.7],
+    [-0.28, 1.2],
+    [-forward * 0.3, 1.65],
+    [-forward, 2.55],
+    [-forward * 0.85, 3.15],
+    [-waist * 0.16, 3.95],
+    [-hip * 0.12, 5.05],
+    [-leg * 0.42, 5.45],
+    [-leg * 0.32, 8.05],
+    [leg * 0.5, 8.05],
+    [back * 0.72, 5.45],
+    [back, 4.7],
+    [back * 0.55, 3.9],
+    [0.42, 2.4],
+    [0.38, 1.6],
+    [0.46, 0.7],
+    [0.2, 0.08],
+  ]);
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (result) => (result ? resolve(result) : reject(new Error("Couldn’t draw the body diagram."))),
+      "image/jpeg",
+      0.86,
+    );
+  });
 }
 
 export function downloadBlob(blob: Blob, filename: string) {

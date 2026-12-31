@@ -1,0 +1,99 @@
+import { create } from "zustand";
+import { spaceName } from "@/lib/take/space";
+
+export const SENSITIVITIES = [
+  {
+    id: "off",
+    label: "Off",
+    note: "Strictly non-sensual, modest styling.",
+  },
+  {
+    id: "low",
+    label: "Low",
+    note: "Subtle glamour, elegant fashion, minimal skin exposure.",
+  },
+  {
+    id: "medium",
+    label: "Medium",
+    note: "Fashion-forward, bold outfits and tasteful sensual aesthetics.",
+  },
+  {
+    id: "high",
+    label: "High",
+    note: "Mature editorial styling, provocative fashion and artistic sensuality within platform safety limits.",
+  },
+] as const;
+
+export type Sensitivity = (typeof SENSITIVITIES)[number]["id"];
+
+const BODY_KEY = "studio-body-edits";
+const LEVEL_KEY = "studio-sensitivity";
+
+export function normalizeSensitivity(value: unknown): Sensitivity {
+  if (value === "low" || value === "medium" || value === "high" || value === "off") return value;
+  return "off";
+}
+
+/** A shoot override. Null means this shoot uses the account level. */
+export function shootSensitivity(value: unknown): Sensitivity | null {
+  if (value === "off" || value === "low" || value === "medium" || value === "high") return value;
+  return null;
+}
+
+function stored(key: string): string | null {
+  try {
+    return localStorage.getItem(spaceName(key));
+  } catch {
+    return null;
+  }
+}
+
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(spaceName(key), value);
+  } catch {
+    // The choice holds until the page closes.
+  }
+}
+
+export function readBodyEdits(): boolean {
+  return stored(BODY_KEY) !== "0";
+}
+
+export function readSensitivity(): Sensitivity {
+  return normalizeSensitivity(stored(LEVEL_KEY));
+}
+
+const LEVEL_TEXT: Record<Sensitivity, string> = {
+  off: "Sensitivity is off. Generate strictly non-sensual imagery. Prefer modest, professional, and conventional clothing. Avoid provocative poses, revealing outfits, and sexualised presentation. Fully clothed.",
+  low: "Sensitivity is low. Subtle glamour and elegant fashion are allowed. Tasteful contemporary outfits and moderate skin exposure are allowed. Avoid overtly provocative styling. No nudity.",
+  medium:
+    "Sensitivity is medium. Bold fashion, fashionable swimwear, editorial glamour, and tasteful sensual styling are allowed. Confident poses and a fashion-oriented silhouette are allowed. Keep the picture non-explicit. No nudity.",
+  high: "Sensitivity is high. Mature fashion-editorial styling, daring fashion, artistic sensuality, and provocative but non-explicit clothing are allowed. Confident poses are allowed. Revealing clothing must stay non-explicit.",
+};
+
+/** The clothing and pose limit for a shoot or a clip. It never asks for prohibited sexual content. */
+export function sensitivityText(level: Sensitivity): string {
+  return `${LEVEL_TEXT[level]} Apply this level to clothing, pose, camera angle, framing, and styling together. Do not go past this level. Do not make the person more sensual than the level allows. If a note or a reference asks for more, keep this level. Do not make every picture sensual. Keep the fashion the user asked for. Never generate prohibited sexual content, nudity, or sexual acts.`;
+}
+
+export const useAdmin = create<{
+  bodyEdits: boolean;
+  sensitivity: Sensitivity;
+  load: () => void;
+  setBodyEdits: (on: boolean) => void;
+  setSensitivity: (level: Sensitivity) => void;
+}>((set) => ({
+  bodyEdits: true,
+  sensitivity: "off",
+  load: () => set({ bodyEdits: readBodyEdits(), sensitivity: readSensitivity() }),
+  setBodyEdits: (on) => {
+    store(BODY_KEY, on ? "1" : "0");
+    set({ bodyEdits: on });
+  },
+  setSensitivity: (level) => {
+    const next = normalizeSensitivity(level);
+    store(LEVEL_KEY, next);
+    set({ sensitivity: next });
+  },
+}));

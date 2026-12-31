@@ -2,7 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
 import { ArrowIcon, PlusIcon } from "@/components/take/icons";
-import { Sheet } from "@/components/take/parts";
+import { Choice, Sheet } from "@/components/take/parts";
 import { ImportSheet } from "@/components/take/transfer";
 import { Label, PageTitle } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,7 @@ function summary(persona: Persona): string {
   const faces = photosOf(persona, "face").length;
   const bodies = photosOf(persona, "body").length;
   if (!faces && !bodies) return "No photos yet";
-  return [`${faces} face`, `${bodies} body`, persona.voices.length ? "Voice" : ""]
+  return [`${faces} face`, `${bodies} body`, persona.origin === "ai" ? "AI" : persona.origin === "real" ? "Real" : "", persona.voices.length ? "Voice" : ""]
     .filter(Boolean)
     .join(" · ");
 }
@@ -33,6 +33,7 @@ function PeoplePage() {
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [name, setName] = useState("");
+  const [origin, setOrigin] = useState<"" | "ai" | "real">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -42,10 +43,14 @@ function PeoplePage() {
       setError("Give them a name.");
       return;
     }
+    if (!origin) {
+      setError("Say if this is an AI model or a real person.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      const id = await createPersona(trimmed);
+      const id = await createPersona(trimmed, origin);
       await navigate({ to: "/people/$personaId", params: { personaId: id } });
     } finally {
       setBusy(false);
@@ -117,6 +122,7 @@ function PeoplePage() {
           title="New model"
           onClose={() => {
             setAdding(false);
+            setOrigin("");
             setError("");
           }}
         >
@@ -126,6 +132,15 @@ function PeoplePage() {
               void start(name);
             }}
           >
+            <p className="mb-2 text-sm font-medium">This model is</p>
+            <div className="mb-3 flex gap-2" role="radiogroup" aria-label="Kind of model">
+              <Choice on={origin === "ai"} onClick={() => setOrigin("ai")}>
+                AI model
+              </Choice>
+              <Choice on={origin === "real"} onClick={() => setOrigin("real")}>
+                Real person
+              </Choice>
+            </div>
             <FieldLabel htmlFor="person-name">Name</FieldLabel>
             <TextField
               id="person-name"
@@ -144,7 +159,9 @@ function PeoplePage() {
               </p>
             ) : null}
             <p className="my-3 text-[13px] leading-[18px] text-muted">
-              Only add adults who agreed to be photographed. Everything stays on this device.
+              {origin === "real"
+                ? "The body is read from the photos. Only height and weight can be set."
+                : "An AI model can use a detected shape, or a shape you pick. Only add adults."}
             </p>
             <Button type="submit" full disabled={busy}>
               {busy ? "Starting" : "Continue"}

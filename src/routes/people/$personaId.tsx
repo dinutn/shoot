@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { BlobImage } from "@/components/take/blob-image";
+import { BodyFigure } from "@/components/take/body-figure";
 import { ArrowIcon, CrossIcon, NextIcon, CropIcon } from "@/components/take/icons";
 import {
   checkFaces,
@@ -15,6 +16,8 @@ import {
   type FaceCheck,
   type PhotoProblem,
 } from "@/lib/take/likeness";
+import { useAdmin } from "@/lib/take/admin";
+import { applyShape, readBodyShape, shownShape, silhouettes } from "@/lib/take/shape";
 import { isSampleSpace } from "@/lib/take/space";
 import { PhotoPicker, type LinkPhoto } from "@/components/take/photo-picker";
 import { ExportSheet } from "@/components/take/transfer";
@@ -32,12 +35,12 @@ import {
 } from "@/components/take/parts";
 import { BackButton, BackLink, Label, PageTitle, Panel } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
-import { FieldLabel, TextField } from "@/components/ui/field";
+import { FieldLabel, TextField, useCaretValue } from "@/components/ui/field";
 import { deleteBlob, getBlob, putBlob } from "@/lib/take/db";
 import {
   analyzePersona,
-  drawBodyFigure,
   fetchInstagram,
+  measureDefault,
   pullImage,
   pullPublicImage,
   readGrokImagine,
@@ -45,7 +48,7 @@ import {
 } from "@/lib/take/functions";
 import { instagramTarget } from "@/lib/take/ig-parse";
 import { grokPostTarget } from "@/lib/take/grok-link";
-import { blobToDataUrl, dataUrlToBlob, fileToJpegBlob } from "@/lib/take/images";
+import { blobToDataUrl, bodyOutline, dataUrlToBlob, fileToJpegBlob } from "@/lib/take/images";
 import { useStudio } from "@/lib/take/store";
 import {
   BODY_VIEWS,
@@ -58,11 +61,22 @@ import {
   photoTips,
   photoKey,
   BODY_SIZES,
+  BUST_SHAPES,
+  bustShapeLabel,
+  bustMeasureLine,
+  bustMath,
+  cupInches,
+  CUP_SIZES,
+  gluteShapes,
+  gluteMath,
+  modelSex,
+  type ModelSex,
   viewIsOpen,
   viewsFor,
   withViews,
   photosOf,
   pickBodyPhotos,
+  printDefaultScale,
   stampConfidence,
   type Analysis,
   type BodyForm,
@@ -76,7 +90,7 @@ import {
 
 const ITEMS = ["face", "body", "defaults", "voice", "measurements"] as const;
 type Item = (typeof ITEMS)[number];
-import { errorWords } from "@/lib/take/usage";
+import { errorWords, refreshUsage } from "@/lib/take/usage";
 
 export const Route = createFileRoute("/people/$personaId")({
   validateSearch: (search: Record<string, unknown>): { item?: Item } => ({
@@ -121,6 +135,11 @@ function PersonaEditor({ personaId }: { personaId: string }) {
   const removePersona = useStudio((state) => state.removePersona);
   const createPost = useStudio((state) => state.createPost);
   const patchPost = useStudio((state) => state.patchPost);
+  const bodyEdits = useAdmin((state) => state.bodyEdits);
+  const loadAdmin = useAdmin((state) => state.load);
+  useEffect(() => {
+    loadAdmin();
+  }, [loadAdmin]);
   const [links, setLinks] = useState({ face: "", body: "" });
   const [grokLink, setGrokLink] = useState("");
   const [readingGrok, setReadingGrok] = useState(false);
@@ -430,14 +449,23 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         .join("\n")
         .slice(0, 700);
       const result = await analyzePersona({
-        data: { images, faceCount: loadedFaces, note, views },
+        data: { images, faceCount: loadedFaces, note, views, sex: modelSex(persona.sex) },
       });
       if (!result.ok) {
         setError(result.error);
         return;
       }
+      const previous = persona.analysis?.body?.form ?? null;
+      const keepForm = persona.origin === "ai" && (persona.shapeMode === "chosen" || persona.shapeMode === "custom");
+      const kept = {
+        ...result.analysis,
+        body: {
+          ...result.analysis.body,
+          form: keepForm ? previous ?? result.analysis.body.form : result.analysis.body.form,
+        },
+      };
       await patchPersona(personaId, {
-        analysis: stampConfidence(result.analysis, { ...persona, name: trimmed }),
+        analysis: stampConfidence(kept, { ...persona, name: trimmed }),
         name: trimmed,
         photos: withViews(
           useStudio.getState().personas.find((entry) => entry.id === personaId)?.photos ??
@@ -446,42 +474,18 @@ function PersonaEditor({ personaId }: { personaId: string }) {
         ),
       });
       let bodyFigureId = persona.bodyFigureId ?? null;
-      const bodyPhotos = photosOf(persona, "body").slice(0, 5);
-      if (bodyPhotos.length) {
+      if (result.analysis.body.form && photosOf(persona, "body").length) {
         try {
-          const figureImages: string[] = [];
-          const figureViews: string[] = [];
-          for (const photo of bodyPhotos) {
-            const blob = await getBlob(photo.blobId);
-            if (!blob) continue;
-            figureImages.push(await blobToDataUrl(await fileToJpegBlob(blob, 420, 0.52)));
-            figureViews.push(bodyViewLabel(photo.view).toLowerCase() || "body");
-          }
-          if (figureImages.length) {
-            const drawn = await drawBodyFigure({
-              data: {
-                images: figureImages,
-                views: figureViews,
-                sizes: result.analysis.body.form
-                  ? `Measured sizes in head widths: upper arm ${result.analysis.body.form.upperArm}, chest ${result.analysis.body.form.chest}, waist ${result.analysis.body.form.waist}, hip ${result.analysis.body.form.hip}, glute ${result.analysis.body.form.glute}, thighs ${result.analysis.body.form.thigh}.`
-                  : "",
-              },
-            });
-            if (!drawn.ok) {
-              setError(drawn.error);
-            } else {
-              const nextId = crypto.randomUUID();
-              await putBlob(nextId, dataUrlToBlob(drawn.dataUrl));
-              if (persona.bodyFigureId && persona.bodyFigureId !== nextId)
-                await deleteBlob(persona.bodyFigureId);
-              bodyFigureId = nextId;
-              await patchPersona(personaId, { bodyFigureId });
-            }
-          }
+          const nextId = crypto.randomUUID();
+          await putBlob(nextId, await bodyOutline(result.analysis.body.form));
+          if (persona.bodyFigureId && persona.bodyFigureId !== nextId)
+            await deleteBlob(persona.bodyFigureId);
+          bodyFigureId = nextId;
+          await patchPersona(personaId, { bodyFigureId });
         } catch (err) {
           setError(
             message(err) === "Load failed"
-              ? "The body diagram didn’t load. The reading was saved."
+              ? "The body diagram didn’t draw. The reading was saved."
               : message(err),
           );
         }
@@ -539,7 +543,7 @@ function PersonaEditor({ personaId }: { personaId: string }) {
               title={item === "face" ? "Face" : "Body type"}
               lede={
                 item === "face"
-                  ? "Add any clear photos of them. Every one is used in each shoot. The main photo is the profile picture."
+                  ? "Select a photo, then Edit, to crop it, upscale it, or clean it up. Every photo is used in each shoot."
                   : "Add any clothed photos, even casual ones. Every one is used in each shoot."
               }
               photos={item === "face" ? faces : bodies}
@@ -648,73 +652,149 @@ function PersonaEditor({ personaId }: { personaId: string }) {
   }
 
   if (item === "measurements") {
+    const sex = modelSex(persona.sex);
+    const form = read?.body.form ?? null;
+    const shapeName = shownShape(form, sex, persona.shapeMode, persona.chosenShape);
+    const detected = form ? readBodyShape(form, sex).name : "";
     return (
       <div className="max-w-2xl">
         <BackButton label={persona.name} onClick={overview} />
         <PageTitle
-          title="Measurements"
-          lede="Worked out from the body photos. Sizes are in head widths."
+          title={persona.origin === "real" ? "Body" : "Body shape"}
+          lede={
+            persona.origin === "real"
+              ? "Read from the photos. Shape and sizes stay as they are. Only height and weight can be set."
+              : persona.origin === "ai"
+                ? "The photos set the shape. Pick another if you want. Changing a size, the bust, or the glute makes it custom."
+                : "Say if this is an AI model or a real person."
+          }
         />
         <div className="grid gap-4">
           {messages}
-          {read ? (
-            <>
-              <Panel>
-                {persona.bodyFigureId ? (
-                  <BlobImage
-                    blobId={persona.bodyFigureId}
-                    alt="Body outline, front and side"
-                    className="w-full rounded-md"
-                  />
-                ) : null}
-                <BodySizes form={read.body.form} />
-              </Panel>
-              <Panel className="grid grid-cols-2 gap-3">
-                <div>
-                  <FieldLabel htmlFor="height" hint="cm">
-                    Height
-                  </FieldLabel>
-                  <TextField
-                    id="height"
-                    inputMode="numeric"
-                    value={read.stature.heightCm ?? ""}
-                    onChange={(event) =>
-                      updateAnalysis({
-                        ...read,
-                        stature: { ...read.stature, heightCm: numberOrNull(event.target.value) },
-                      })
-                    }
-                  />
-                </div>
-                <div>
-                  <FieldLabel htmlFor="weight" hint="kg">
-                    Weight
-                  </FieldLabel>
-                  <TextField
-                    id="weight"
-                    inputMode="numeric"
-                    value={read.stature.weightKg ?? ""}
-                    onChange={(event) =>
-                      updateAnalysis({
-                        ...read,
-                        stature: { ...read.stature, weightKg: numberOrNull(event.target.value) },
-                      })
-                    }
-                  />
-                </div>
-              </Panel>
-            </>
-          ) : (
-            <p className="px-1 text-sm text-muted">Check the photos to work these out.</p>
-          )}
-          <Button
-            full
-            variant="secondary"
-            onClick={() => void readPerson()}
-            disabled={reading || persona.photos.length === 0}
-          >
-            {reading ? "Checking" : analysis ? "Check photos again" : "Check photos"}
-          </Button>
+          <OriginChoice persona={persona} onPick={(origin) => void patchPersona(personaId, { origin })} />
+          {persona.origin === "ai" && read?.body.form ? (
+            <Panel>
+              <p className="text-[13px] leading-[18px] text-muted">
+                {persona.shapeMode === "custom"
+                  ? "Custom"
+                  : persona.shapeMode === "chosen"
+                    ? "Your shape"
+                    : "From the photos"}
+              </p>
+              <p className="text-lg font-bold leading-6 tracking-tight">{shapeName || "Not yet"}</p>
+              <div className="mt-3 flex flex-wrap gap-2" role="radiogroup" aria-label="Body shape">
+                {silhouettes(sex).map((name) => (
+                  <Choice
+                    key={name}
+                    on={persona.shapeMode !== "custom" && shapeName === name}
+                    onClick={() => {
+                      const next = applyShape(read.body.form!, sex, name);
+                      void patchPersona(personaId, {
+                        analysis: { ...read, body: { ...read.body, form: next } },
+                        shapeMode: name === detected ? "detected" : "chosen",
+                        chosenShape: name === detected ? "" : name,
+                      });
+                    }}
+                  >
+                    {name}
+                  </Choice>
+                ))}
+              </div>
+              {persona.shapeMode !== "detected" ? (
+                <button
+                  type="button"
+                  className="mt-3 text-sm font-semibold underline"
+                  onClick={() => void patchPersona(personaId, { shapeMode: "detected", chosenShape: "" })}
+                >
+                  Use the shape in the photos
+                </button>
+              ) : null}
+              <p className="mt-3 text-sm leading-5">
+                Glute size {read.body.form.glute.toFixed(2)} head-widths
+                {read.body.form.gluteShape ? `, ${read.body.form.gluteShape}` : ""}.
+              </p>
+              <BodyFigure
+                form={read.body.form}
+                editable={bodyEdits}
+                sex={sex}
+                onChange={(next) =>
+                  void patchPersona(personaId, {
+                    analysis: { ...read, body: { ...read.body, form: next } },
+                    shapeMode: "custom",
+                    chosenShape: "",
+                  })
+                }
+              />
+              <BodySizes
+                form={read.body.form}
+                editable={bodyEdits}
+                sex={sex}
+                onChange={(next) =>
+                  void patchPersona(personaId, {
+                    analysis: { ...read, body: { ...read.body, form: next } },
+                    shapeMode: "custom",
+                    chosenShape: "",
+                  })
+                }
+              />
+            </Panel>
+          ) : null}
+          {persona.origin === "ai" && !form ? (
+            <p className="px-1 text-sm text-muted">Check the photos to set the shape.</p>
+          ) : null}
+          {persona.origin === "real" ? (
+            <p className="px-1 text-sm text-muted">
+              Body shape and measurements are not shown for a real person.
+            </p>
+          ) : null}
+          {read && persona.origin ? (
+            <Panel className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel htmlFor="height" hint="cm">
+                  Height
+                </FieldLabel>
+                <TextField
+                  id="height"
+                  inputMode="numeric"
+                  disabled={persona.origin === "ai" && !bodyEdits}
+                  value={read.stature.heightCm ?? ""}
+                  onChange={(event) =>
+                    updateAnalysis({
+                      ...read,
+                      stature: { ...read.stature, heightCm: numberOrNull(event.target.value) },
+                    })
+                  }
+                />
+              </div>
+              <div>
+                <FieldLabel htmlFor="weight" hint="kg">
+                  Weight
+                </FieldLabel>
+                <TextField
+                  id="weight"
+                  inputMode="numeric"
+                  disabled={persona.origin === "ai" && !bodyEdits}
+                  value={read.stature.weightKg ?? ""}
+                  onChange={(event) =>
+                    updateAnalysis({
+                      ...read,
+                      stature: { ...read.stature, weightKg: numberOrNull(event.target.value) },
+                    })
+                  }
+                />
+              </div>
+            </Panel>
+          ) : null}
+          {persona.origin ? (
+            <Button
+              full
+              variant="secondary"
+              onClick={() => void readPerson()}
+              disabled={reading || persona.photos.length === 0}
+            >
+              {reading ? "Checking" : analysis ? "Check photos again" : "Check photos"}
+            </Button>
+          ) : null}
         </div>
       </div>
     );
@@ -731,19 +811,34 @@ function PersonaEditor({ personaId }: { personaId: string }) {
           <label htmlFor="persona-name" className="sr-only">
             Name
           </label>
-          <input
+          <NameField
             id="persona-name"
             value={persona.name}
-            maxLength={40}
-            className="w-full rounded-sm bg-transparent text-[28px] font-bold leading-[34px] tracking-tight hover:bg-paper-2"
-            onChange={(event) => void patchPersona(personaId, { name: event.target.value })}
-            onBlur={() => {
-              const trimmed = persona.name.trim();
+            onChange={(name) => void patchPersona(personaId, { name })}
+            onCommit={(name) => {
+              const trimmed = name.trim();
               if (!trimmed) void patchPersona(personaId, { name: "Untitled" });
-              else if (trimmed !== persona.name) void patchPersona(personaId, { name: trimmed });
+              else if (trimmed !== name) void patchPersona(personaId, { name: trimmed });
             }}
           />
           <p className="text-[13px] leading-[18px] text-muted">Tap the name to change it</p>
+          <div className="mt-3">
+            <p className="mb-2 text-[13px] leading-[18px] text-muted">
+              {persona.origin ? "Kind of model" : "Is this an AI model or a real person?"}
+            </p>
+            <OriginChoice persona={persona} onPick={(origin) => void patchPersona(personaId, { origin })} />
+          </div>
+          <div className="mt-2 flex gap-2" role="radiogroup" aria-label="Model">
+            {(["female", "male"] as const).map((sex) => (
+              <Choice
+                key={sex}
+                on={modelSex(persona.sex) === sex}
+                onClick={() => void patchPersona(personaId, setSex(persona, sex))}
+              >
+                {sex === "female" ? "Female" : "Male"}
+              </Choice>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -783,8 +878,15 @@ function PersonaEditor({ personaId }: { personaId: string }) {
                   onOpen={() => open("body")}
                 />
                 <Row
-                  label="Measurements"
-                  status={read ? "Worked out" : "Not yet"}
+                  label="Body shape"
+                  status={
+                    persona.origin === "real"
+                      ? "From photos"
+                      : !persona.origin
+                        ? "Not set"
+                        : shownShape(read?.body.form, modelSex(persona.sex), persona.shapeMode, persona.chosenShape) ||
+                          "Not yet"
+                  }
                   onOpen={() => open("measurements")}
                 />
               </RowGroup>
@@ -924,6 +1026,7 @@ function PhotoLane({
   const removal = useUndo(onRemove);
   // Saved photos open view only. Edit unlocks removing and marking them.
   const [editing, setEditing] = useState(photos.length === 0);
+  const [picked, setPicked] = useState<string | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const shown = photos.filter((photo) => photo.id !== removal.hidden);
   const [cropping, setCropping] = useState("");
@@ -931,6 +1034,7 @@ function PhotoLane({
   const cropTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(cropTimer.current), []);
   const target = shown.find((photo) => photo.id === cropping);
+  const selected = kind === "face" ? shown.find((photo) => photo.id === picked) : undefined;
 
   async function saveCrop(photo: PersonaPhoto, blob: Blob) {
     const original = await getBlob(photo.blobId);
@@ -949,13 +1053,20 @@ function PhotoLane({
           <p className="mt-1 text-[13px] leading-[18px] text-muted">{lede}</p>
         </div>
         {photos.length ? (
-          <Button
-            variant={editing ? "primary" : "secondary"}
-            className="shrink-0"
-            onClick={() => setEditing(!editing)}
-          >
-            {editing ? "Done" : "Edit"}
-          </Button>
+          <div className="flex shrink-0 gap-2">
+            {selected ? (
+              <Button className="shrink-0" onClick={() => setCropping(selected.id)}>
+                Edit
+              </Button>
+            ) : null}
+            <Button
+              variant={editing ? "primary" : "secondary"}
+              className="shrink-0"
+              onClick={() => setEditing(!editing)}
+            >
+              {editing ? "Done" : kind === "face" ? "Arrange" : "Edit"}
+            </Button>
+          </div>
         ) : null}
       </div>
       <div className="grid gap-3">
@@ -973,9 +1084,20 @@ function PhotoLane({
                   <button
                     type="button"
                     data-explore=""
-                    aria-label={`View image ${index + 1} large`}
-                    className="block w-full"
-                    onClick={() => setPreview(index)}
+                    aria-label={
+                      kind === "face" && picked !== photo.id
+                        ? `Select image ${index + 1}`
+                        : `View image ${index + 1} large`
+                    }
+                    aria-pressed={kind === "face" && picked === photo.id}
+                    className={`block w-full rounded-lg ${kind === "face" && picked === photo.id ? "ring-[2.5px] ring-ink" : ""}`}
+                    onClick={() => {
+                      if (kind === "face" && picked !== photo.id) {
+                        setPicked(photo.id);
+                        return;
+                      }
+                      setPreview(index);
+                    }}
                   >
                     <BlobImage
                       blobId={photo.blobId}
@@ -1078,8 +1200,8 @@ function PhotoLane({
               }}
             />
             <p className="px-1 text-[13px] leading-[18px] text-muted">
-              Instagram, Grok Imagine and image links all work. Someone else in the picture? Tap the
-              crop button on it.
+              Instagram, Grok Imagine and image links all work.
+              {kind === "face" ? "" : " Someone else in the picture? Tap the crop button on it."}
             </p>
           </>
         ) : null}
@@ -1103,7 +1225,7 @@ function PhotoLane({
             className={lightboxButton}
             onClick={() => setCropping(shown[preview].id)}
           >
-            Crop
+            {kind === "face" ? "Edit" : "Crop"}
           </button>
         </Lightbox>
       ) : null}
@@ -1111,6 +1233,7 @@ function PhotoLane({
         <CropScreen
           key={target.id}
           blobId={target.blobId}
+          prepare={kind === "face"}
           title={kind === "face" ? "Crop to the face" : "Crop to this person"}
           hint={
             kind === "face"
@@ -1322,22 +1445,55 @@ function numberOrNull(value: string): number | null {
 
 /** The body worked out from whatever photos there are, and how sure that is. */
 function BodyRead({ persona, read }: { persona: Persona; read: Analysis | null }) {
+  if (persona.origin === "real") {
+    return (
+      <section>
+        <Label>Body</Label>
+        <Panel>
+          <p className="text-sm leading-5">Read from the photos. Shape and sizes are not listed.</p>
+        </Panel>
+      </section>
+    );
+  }
   const bodies = photosOf(persona, "body");
   const key = read?.confidence?.photoKey;
   const stale = Boolean(key && key !== photoKey(persona));
   const guessed = read?.body.form?.estimated ?? [];
-  const words = [read?.body.type, read?.body.build].filter(Boolean).join(", ");
+  const typeWords = [read?.body.type, read?.body.build]
+    .map((word) => (word ?? "").trim())
+    .filter((word) => word && !BUST_SHAPES.includes(word.toLowerCase() as (typeof BUST_SHAPES)[number]));
+  const words = typeWords.join(", ");
   return (
     <section>
       <Label>Body type</Label>
       <Panel>
-        {read && words && bodies.length ? (
+        {read && bodies.length && (words || read.body.form) ? (
           <>
-            <p className="text-lg font-bold leading-6 tracking-tight first-letter:uppercase">
-              {words}
-            </p>
-            {read.body.proportions ? (
-              <p className="mt-1 text-sm leading-5 text-ink-soft">{read.body.proportions}</p>
+            {words ? (
+              <p className="text-lg font-bold leading-6 tracking-tight first-letter:uppercase">
+                {words}
+              </p>
+            ) : null}
+            {read.body.form ? (
+              <p className="mt-2 text-sm leading-5">
+                {readBodyShape(read.body.form, modelSex(persona.sex)).name}.
+              </p>
+            ) : null}
+            {read.body.form && modelSex(persona.sex) === "male" ? (
+              <p className="mt-2 text-sm leading-5">
+                Chest {read.body.form.chest.toFixed(2)} head-widths. Glute {read.body.form.glute.toFixed(2)}
+                {read.body.form.gluteShape ? `, ${read.body.form.gluteShape}` : ""}.
+              </p>
+            ) : read.body.form?.bustShape && read.body.form.cup && read.body.form.gluteShape ? (
+              <p className="mt-2 text-sm leading-5">
+                {bustMeasureLine(read.body.form)}. Glute {read.body.form.glute.toFixed(2)}, {read.body.form.gluteShape}.
+              </p>
+            ) : read.body.form ? (
+              <p className="mt-2 text-sm font-semibold text-danger">
+                {modelSex(persona.sex) === "male"
+                  ? "Set the glute shape in Body shape before a shoot."
+                  : "Set the bust shape, cup, and glute shape in Body shape before a shoot."}
+              </p>
             ) : null}
             <p className="mt-2 text-[13px] leading-[18px] text-muted">
               {guessed.length
@@ -1369,21 +1525,180 @@ function BodyRead({ persona, read }: { persona: Persona; read: Analysis | null }
   );
 }
 
-function BodySizes({ form }: { form: BodyForm | null }) {
+function OriginChoice({
+  persona,
+  onPick,
+}: {
+  persona: Persona;
+  onPick: (origin: "ai" | "real") => void;
+}) {
+  return (
+    <div className="flex gap-2" role="radiogroup" aria-label="Kind of model">
+      <Choice on={persona.origin === "ai"} onClick={() => onPick("ai")}>
+        AI model
+      </Choice>
+      <Choice on={persona.origin === "real"} onClick={() => onPick("real")}>
+        Real person
+      </Choice>
+    </div>
+  );
+}
+
+function setSex(persona: Persona, sex: ModelSex): Partial<Persona> {
+  const form = persona.analysis?.body?.form;
+  if (!form || !persona.analysis) return { sex };
+  const allowed = gluteShapes(sex);
+  if (!form.gluteShape || allowed.includes(form.gluteShape)) return { sex };
+  return {
+    sex,
+    analysis: {
+      ...persona.analysis,
+      body: { ...persona.analysis.body, form: { ...form, gluteShape: "" } },
+    },
+  };
+}
+
+function BodySizes({
+  form,
+  editable = true,
+  sex = "female",
+  onChange,
+}: {
+  form: BodyForm | null;
+  editable?: boolean;
+  sex?: ModelSex;
+  onChange?: (form: BodyForm) => void;
+}) {
   if (!form) return null;
   const rows = BODY_SIZES.map(
     ({ id, label }) =>
       [form.estimated.includes(id) ? `${label} (estimate)` : label, form[id]] as const,
   );
   return (
-    <dl className="mt-3 grid grid-cols-2 gap-2">
-      {rows.map(([label, value]) => (
-        <div key={label} className="flex items-baseline justify-between gap-3 text-sm">
-          <dt className="text-muted">{label}</dt>
-          <dd className="tabular-nums">{value.toFixed(2)}</dd>
-        </div>
-      ))}
-    </dl>
+    <div className="mt-3">
+      <dl className="grid grid-cols-2 gap-2">
+        {rows.map(([label, value]) => (
+          <div key={label} className="flex items-baseline justify-between gap-3 text-sm">
+            <dt className="text-muted">
+              {label.startsWith("Bust") && sex === "male"
+                ? label.replace("Bust", "Chest")
+                : label.startsWith("Glute")
+                  ? label.replace("Glute", "Glute size")
+                  : label}
+            </dt>
+            <dd className="tabular-nums">{value.toFixed(2)}</dd>
+          </div>
+        ))}
+      </dl>
+      {sex === "female" ? (
+        <>
+          <p className="mt-4 text-sm font-medium">Bust shape</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {BUST_SHAPES.map((shape) => (
+              <Choice
+                key={shape}
+                on={form.bustShape === shape}
+                onClick={() => {
+                  if (!editable) return;
+                  onChange?.({ ...form, bustShape: shape });
+                }}
+              >
+                {bustShapeLabel(shape)}
+              </Choice>
+            ))}
+          </div>
+          <p className="mt-4 text-sm font-medium">Cup</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {CUP_SIZES.map((cup) => (
+              <Choice
+                key={cup}
+                on={form.cup === cup}
+                onClick={() => {
+                  if (!editable) return;
+                  onChange?.({ ...form, cup });
+                }}
+              >
+                {cup}
+                {cupInches(cup) != null ? ` · ${cupInches(cup)} in` : ""}
+              </Choice>
+            ))}
+          </div>
+          {form.bustShape && form.cup ? (
+            <p className="mt-3 font-mono text-[13px] leading-[18px] text-ink-soft">{bustMath(form.chest, form.bustShape, form.cup)}</p>
+          ) : null}
+        </>
+      ) : (
+        <p className="mt-4 text-sm text-muted">Chest width is the measurement. No bust shape or cup.</p>
+      )}
+      <p className="mt-4 text-sm font-medium">Glute shape</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {gluteShapes(sex).map((shape) => (
+          <Choice
+            key={shape}
+            on={form.gluteShape === shape}
+            onClick={() => {
+              if (!editable) return;
+              onChange?.({ ...form, gluteShape: shape });
+            }}
+          >
+            {shape}
+          </Choice>
+        ))}
+      </div>
+      {form.gluteShape ? (
+        <p className="mt-3 font-mono text-[13px] leading-[18px] text-ink-soft">
+          {gluteMath(form.glute, form.gluteShape)}
+        </p>
+      ) : null}
+      {sex === "female" && (!form.bustShape || !form.cup || !form.gluteShape) ? (
+        <p className="mt-3 text-sm text-danger">
+          A shoot waits until the bust size, shape, cup, and glute shape are set.
+        </p>
+      ) : sex === "male" && !form.gluteShape ? (
+        <p className="mt-3 text-sm text-danger">A shoot waits until the glute shape is set.</p>
+      ) : sex === "male" ? (
+        <p className="mt-3 text-sm text-muted">
+          Chest {form.chest.toFixed(2)} head-widths. Glute {form.glute.toFixed(2)} head-widths,{" "}
+          {form.gluteShape}. A shoot uses these.
+        </p>
+      ) : (
+        <p className="mt-3 text-sm text-muted">
+          {bustMeasureLine(form) || `Bust ${form.chest.toFixed(2)} head-widths`}. Glute{" "}
+          {form.glute.toFixed(2)} head-widths, {form.gluteShape}. A shoot uses these.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function NameField({
+  id,
+  value,
+  onChange,
+  onCommit,
+}: {
+  id: string;
+  value: string;
+  onChange: (name: string) => void;
+  onCommit: (name: string) => void;
+}) {
+  const held = useCaretValue(value);
+  return (
+    <input
+      id={id}
+      value={held.value}
+      maxLength={40}
+      className="w-full rounded-sm bg-transparent text-[28px] font-bold leading-[34px] tracking-tight hover:bg-paper-2"
+      onFocus={() => held.focus()}
+      onChange={(event) => {
+        held.hold(event.target.value);
+        onChange(event.target.value);
+      }}
+      onBlur={(event) => {
+        held.blur();
+        onCommit(event.currentTarget.value);
+      }}
+    />
   );
 }
 
@@ -1397,14 +1712,23 @@ function DefaultsBox({
   onError: (message: string) => void;
 }) {
   const defaults = persona.defaults ?? [];
+  const latest = useRef(defaults);
+  latest.current = defaults;
   const [custom, setCustom] = useState("");
   const [links, setLinks] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [measuring, setMeasuring] = useState<string | null>(null);
+  const [cropping, setCropping] = useState<string | null>(null);
+  const [undoCrop, setUndoCrop] = useState<{ id: string; blob: Blob } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const fileFor = useRef<string | null>(null);
+  const undoTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(undoTimer.current), []);
 
   function save(next: PersonaDefault[]) {
-    onChange(next.slice(0, 8));
+    const clipped = next.slice(0, 8);
+    latest.current = clipped;
+    onChange(clipped);
   }
 
   function addName(name: string) {
@@ -1417,18 +1741,48 @@ function DefaultsBox({
     }
     save([
       ...defaults,
-      { id: crypto.randomUUID(), name: trimmed, note: "", blobId: null, enabled: true },
+      { id: crypto.randomUUID(), name: trimmed, note: "", blobId: null, enabled: true, scale: null },
     ]);
     setCustom("");
+  }
+
+  async function measureScale(id: string, blob: Blob) {
+    const name = latest.current.find((item) => item.id === id)?.name ?? "";
+    setMeasuring(id);
+    try {
+      const result = await measureDefault({ data: { name, image: await blobToDataUrl(blob) } });
+      if (!result.ok) {
+        onError(result.error);
+        return;
+      }
+      save(latest.current.map((item) => (item.id === id ? { ...item, scale: result.scale } : item)));
+    } catch (err) {
+      onError(message(err));
+    } finally {
+      void refreshUsage();
+      setMeasuring(null);
+    }
   }
 
   async function storeBlob(id: string, blob: Blob) {
     const jpeg = await fileToJpegBlob(blob, 1200, 0.82);
     const blobId = crypto.randomUUID();
     await putBlob(blobId, jpeg);
-    const previous = defaults.find((item) => item.id === id)?.blobId;
+    const previous = latest.current.find((item) => item.id === id)?.blobId;
     if (previous) await deleteBlob(previous);
-    save(defaults.map((item) => (item.id === id ? { ...item, blobId } : item)));
+    save(latest.current.map((item) => (item.id === id ? { ...item, blobId, scale: null } : item)));
+    await measureScale(id, jpeg);
+  }
+
+  async function saveCrop(id: string, blob: Blob) {
+    const current = defaults.find((item) => item.id === id);
+    const original = current?.blobId ? await getBlob(current.blobId) : null;
+    await storeBlob(id, blob);
+    setCropping(null);
+    if (!original) return;
+    setUndoCrop({ id, blob: original });
+    window.clearTimeout(undoTimer.current);
+    undoTimer.current = window.setTimeout(() => setUndoCrop(null), 8000);
   }
 
   async function fromUrl(url: string): Promise<Blob> {
@@ -1457,6 +1811,8 @@ function DefaultsBox({
     if (!pulled.ok) throw new Error(pulled.error);
     return dataUrlToBlob(pulled.dataUrl);
   }
+
+  const cropItem = defaults.find((entry) => entry.id === cropping && entry.blobId);
 
   return (
     <Panel className="mb-8">
@@ -1539,10 +1895,12 @@ function DefaultsBox({
                 </Button>
               </div>
               <p className="mt-3 text-sm font-medium">{item.name}</p>
+              <FieldLabel htmlFor={`how-${item.id}`}>How to use</FieldLabel>
               <TextField
-                className="mt-2"
+                id={`how-${item.id}`}
+                className="mt-1"
                 value={item.note}
-                placeholder="Short note, if the picture isn’t enough"
+                placeholder={item.blobId ? "How to use this picture" : "How this should be used"}
                 onChange={(event) =>
                   save(
                     defaults.map((entry) =>
@@ -1554,11 +1912,25 @@ function DefaultsBox({
                 }
               />
               {item.blobId ? (
-                <BlobImage
-                  blobId={item.blobId}
-                  alt=""
-                  className="mt-3 aspect-[3/4] w-24 rounded-md"
-                />
+                <button
+                  type="button"
+                  className="mt-3 block"
+                  aria-label={`Crop ${item.name}`}
+                  onClick={() => setCropping(item.id)}
+                >
+                  <BlobImage
+                    blobId={item.blobId}
+                    alt=""
+                    className="aspect-[3/4] w-28 rounded-md"
+                  />
+                </button>
+              ) : null}
+              {measuring === item.id ? (
+                <p className="mt-2 text-sm text-muted">Measuring the scale…</p>
+              ) : item.scale ? (
+                <p className="mt-2 text-sm leading-5">{printDefaultScale(item.name, item.scale)}</p>
+              ) : item.blobId ? (
+                <p className="mt-2 text-sm text-muted">Not measured yet.</p>
               ) : null}
               <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                 <Button
@@ -1571,6 +1943,27 @@ function DefaultsBox({
                 >
                   {busyId === item.id ? "Adding" : "Picture"}
                 </Button>
+                {item.blobId ? (
+                  <Button variant="secondary" onClick={() => setCropping(item.id)}>
+                    Crop
+                  </Button>
+                ) : null}
+                {item.blobId ? (
+                  <Button
+                    variant="secondary"
+                    disabled={measuring === item.id}
+                    onClick={() => {
+                      const blobId = item.blobId;
+                      if (!blobId) return;
+                      void getBlob(blobId).then((blob) => {
+                        if (!blob) onError("That picture isn’t on this device.");
+                        else void measureScale(item.id, blob);
+                      });
+                    }}
+                  >
+                    {measuring === item.id ? "Measuring" : "Measure scale"}
+                  </Button>
+                ) : null}
                 <TextField
                   value={links[item.id] ?? ""}
                   inputMode="url"
@@ -1599,6 +1992,27 @@ function DefaultsBox({
             </li>
           ))}
         </ul>
+      ) : null}
+      {cropItem?.blobId ? (
+        <CropScreen
+          key={cropItem.id}
+          blobId={cropItem.blobId}
+          title={`Crop ${cropItem.name}`}
+          hint="Keep only the thing this default is for. Leave anyone else out."
+          onCancel={() => setCropping(null)}
+          onSave={(blob) => saveCrop(cropItem.id, blob)}
+        />
+      ) : null}
+      {undoCrop ? (
+        <UndoBar
+          text="Image cropped"
+          onUndo={() => {
+            const pending = undoCrop;
+            window.clearTimeout(undoTimer.current);
+            setUndoCrop(null);
+            void storeBlob(pending.id, pending.blob).catch((err) => onError(message(err)));
+          }}
+        />
       ) : null}
     </Panel>
   );

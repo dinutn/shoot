@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
+import { BlobImage } from "@/components/take/blob-image";
 import {
   DownIcon,
   DownloadIcon,
@@ -68,8 +69,11 @@ export function ShotSummary({
 }) {
   const [problem, setProblem] = useState("");
   const status = planned(shots, length);
-  const heads = ["Time", "Character", "Action", "Dialogue", "Tone", "Camera"];
-  if (hasProduct) heads.push("Product");
+  const fromVideo = shots.some((shot) => shot.frameId);
+  const heads = fromVideo
+    ? ["Seconds", "Reference", "Description", "Action", "Dialogue", "Camera"]
+    : ["Time", "Character", "Action", "Dialogue", "Tone", "Camera"];
+  if (!fromVideo && hasProduct) heads.push("Product");
 
   function take(found: Shot[], none: string) {
     setProblem(found.length ? "" : none);
@@ -77,7 +81,7 @@ export function ShotSummary({
   }
 
   return (
-    <section className="mb-5">
+    <section id="shot-list" className="mb-5">
       <Label
         side={
           shots.length ? `${shots.length} ${shots.length === 1 ? "shot" : "shots"}` : "Optional"
@@ -86,7 +90,9 @@ export function ShotSummary({
         06 Shot list
       </Label>
       <p className="mb-2.5 px-1 text-[13px] leading-[18px] text-muted">
-        Add shots here, paste them from Excel, or fill in the template and upload it.
+        {shots.some((shot) => shot.frameId)
+          ? "Read from the part of the video you marked. Edit a row, or shoot it as it is."
+          : "Add shots here, paste them from Excel, or fill in the template and upload it."}
       </p>
       <div className="mb-2.5 grid grid-cols-2 gap-2.5">
         <Button
@@ -144,8 +150,10 @@ export function ShotSummary({
                       scope="col"
                       className={cn(
                         "border-b border-line px-2.5 py-2",
-                        (head === "Action" || head === "Dialogue") && "w-[21%]",
+                        (head === "Action" || head === "Dialogue" || head === "Description") &&
+                          "w-[18%]",
                         head === "Tone" && "w-[13%]",
+                        head === "Reference" && "w-16",
                       )}
                     >
                       {head}
@@ -160,12 +168,27 @@ export function ShotSummary({
                     className="align-top text-sm leading-5 [&:last-child>td]:border-b-0 [&>td]:border-b [&>td]:border-line [&>td]:p-2.5 [&>td]:[overflow-wrap:anywhere]"
                   >
                     <td className="whitespace-nowrap font-semibold">{rangeOf(shots, index)}</td>
-                    <td className="font-semibold">{shot.character}</td>
+                    {fromVideo ? (
+                      <td>
+                        {shot.frameId ? (
+                          <BlobImage
+                            blobId={shot.frameId}
+                            alt=""
+                            className="h-16 w-12 rounded-sm"
+                          />
+                        ) : null}
+                      </td>
+                    ) : (
+                      <td className="font-semibold">{shot.character}</td>
+                    )}
+                    {fromVideo ? <td>{shot.description}</td> : null}
                     <td>{shot.action}</td>
                     <td>{shot.dialogue}</td>
-                    <td>{toneLabel(shot.tone || toneOf(shot.character)) || "Default"}</td>
+                    {fromVideo ? null : (
+                      <td>{toneLabel(shot.tone || toneOf(shot.character)) || "Default"}</td>
+                    )}
                     <td>{shot.camera}</td>
-                    {hasProduct ? <td>{shot.product ? "Shown" : "No"}</td> : null}
+                    {!fromVideo && hasProduct ? <td>{shot.product ? "Shown" : "No"}</td> : null}
                   </tr>
                 ))}
               </tbody>
@@ -254,6 +277,7 @@ export function ShotEditor({
   hasProduct,
   toneOf,
   onShots,
+  bare = false,
 }: {
   shots: Shot[];
   length: number;
@@ -261,6 +285,8 @@ export function ShotEditor({
   hasProduct: boolean;
   toneOf: (character: string) => string;
   onShots: (update: (shots: Shot[]) => Shot[]) => void;
+  /** The shot-list page draws its own title and way back. */
+  bare?: boolean;
 }) {
   const [open, setOpen] = useState(shots[0]?.id ?? "");
   const removal = useUndo((id) => onShots((all) => all.filter((shot) => shot.id !== id)));
@@ -301,21 +327,25 @@ export function ShotEditor({
   }
 
   return (
-    <div className="mx-auto max-w-2xl">
-      <BackLink to="/video" label="Shoot" />
-      <h1 className="px-1 text-[28px] font-bold leading-[34px] tracking-tight md:text-[34px] md:leading-10">
-        Edit shots.
-      </h1>
-      <p
-        role="status"
-        className={cn(
-          "mb-4 mt-1 px-1 text-[13px] leading-[18px]",
-          status.over ? "font-semibold text-danger" : "text-muted",
-        )}
-      >
-        {status.text}
-        {!length && !status.over && filled.length ? ". The clip will match." : ""}
-      </p>
+    <div className={bare ? "" : "mx-auto max-w-2xl"}>
+      {bare ? null : (
+        <>
+          <BackLink to="/video" label="Shoot" />
+          <h1 className="px-1 text-[28px] font-bold leading-[34px] tracking-tight md:text-[34px] md:leading-10">
+            Edit shots.
+          </h1>
+          <p
+            role="status"
+            className={cn(
+              "mb-4 mt-1 px-1 text-[13px] leading-[18px]",
+              status.over ? "font-semibold text-danger" : "text-muted",
+            )}
+          >
+            {status.text}
+            {!length && !status.over && filled.length ? ". The clip will match." : ""}
+          </p>
+        </>
+      )}
       <div className="grid gap-3">
         {visible.map((shot, index) => {
           const name = `shot ${index + 1}`;
@@ -354,7 +384,8 @@ export function ShotEditor({
                       Shot {index + 1} · {rangeOf(visible, index)}
                     </span>
                     <span className="block truncate text-[13px] leading-[18px] text-muted">
-                      {[who, shot.action.trim()].filter(Boolean).join(", ") || "Nothing added yet"}
+                      {[who, shot.action.trim() || shot.description.trim()].filter(Boolean).join(", ") ||
+                        "Nothing added yet"}
                     </span>
                   </span>
                 </button>
@@ -378,6 +409,13 @@ export function ShotEditor({
                   className="grid gap-4 px-3.5 pb-3.5 pt-1"
                   onPaste={(event) => paste(event, shot)}
                 >
+                  {shot.frameId ? (
+                    <BlobImage
+                      blobId={shot.frameId}
+                      alt=""
+                      className="h-28 w-20 rounded-md"
+                    />
+                  ) : null}
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-semibold">Seconds</span>
                     <div
@@ -434,6 +472,18 @@ export function ShotEditor({
                       placeholder={people.length ? "Or type a name" : "Who is in the shot"}
                       value={shot.character}
                       onChange={(event) => patch(shot.id, { character: event.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel htmlFor={field("description")}>Description</FieldLabel>
+                    <TextArea
+                      id={field("description")}
+                      rows={2}
+                      maxLength={220}
+                      className="min-h-0 resize-none"
+                      placeholder="Place, clothes, and light"
+                      value={shot.description}
+                      onChange={(event) => patch(shot.id, { description: event.target.value })}
                     />
                   </div>
                   <div>
@@ -544,13 +594,15 @@ export function ShotEditor({
             Add a shot
           </button>
         ) : null}
-        <Link
-          to="/video"
-          search={{}}
-          className="mt-1 flex min-h-12 items-center justify-center rounded-md bg-ink text-[15px] font-semibold text-card hover:bg-ink-soft"
-        >
-          Done
-        </Link>
+        {bare ? null : (
+          <Link
+            to="/video"
+            search={{}}
+            className="mt-1 flex min-h-12 items-center justify-center rounded-md bg-ink text-[15px] font-semibold text-card hover:bg-ink-soft"
+          >
+            Done
+          </Link>
+        )}
       </div>
       {removal.hidden ? <UndoBar text="Shot removed" onUndo={removal.undo} /> : null}
     </div>

@@ -1,3 +1,4 @@
+import { shootSensitivity } from "@/lib/take/admin";
 import { onResume } from "@/lib/take/resume";
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -7,14 +8,27 @@ import { fileToJpegBlob } from "@/lib/take/images";
 import { seedSample } from "@/lib/take/sample";
 import { isSampleSpace } from "@/lib/take/space";
 import type { Frame, GrokSource, Persona, PersonaCostume, PhotoKind, Post, ReferenceImage, ScenePartId } from "@/lib/take/types";
-import { viewsFor, MAX_OVERRIDE_IMAGES, PHOTO_LIMIT, emptyCostume, emptyOverrides, normalizeCostumes, normalizeDefaults, normalizeLight, normalizeOverrides, normalizeRatio, normalizeVoices, photoKind, readBodyForm, shotPictureCount } from "@/lib/take/types";
+import { viewsFor, MAX_OVERRIDE_IMAGES, PHOTO_LIMIT, emptyCostume, emptyOverrides, normalizeAperture, normalizeBustSend, normalizeCostumes, normalizeDefaults, normalizeFraming, normalizeLens, normalizeLight, normalizeNatural, normalizeOverrides, normalizePattern, normalizeRatio, normalizeShot, normalizeTime, normalizeVoices, photoKind, readBodyForm, readFrameMeta, readFrameRefs, shotPictureCount } from "@/lib/take/types";
+
+/** Default shoot name: Shoot, then the day and the time. */
+export function shootTitle(when = Date.now()): string {
+  const date = new Date(when);
+  const day = date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  const time = date.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+  return `Shoot ${day}, ${time}`;
+}
+
+/** A name the app made, so a later source can replace it. */
+export function isDefaultShootTitle(title: string): boolean {
+  return /^New (post|shoot)$/.test(title) || /^Shoot \d{1,2} /.test(title);
+}
 
 type Studio = {
   ready: boolean;
   personas: Persona[];
   posts: Post[];
   hydrate: () => Promise<void>;
-  createPersona: (name: string) => Promise<string>;
+  createPersona: (name: string, origin?: "ai" | "real") => Promise<string>;
   patchPersona: (id: string, patch: Partial<Omit<Persona, "id" | "createdAt">>) => Promise<void>;
   removePersona: (id: string) => Promise<void>;
   addPhotos: (id: string, files: File[], kind: PhotoKind) => Promise<string | null>;
@@ -138,7 +152,7 @@ export const useStudio = create<Studio>((set, get) => ({
     });
   },
 
-  createPersona: (name) =>
+  createPersona: (name, origin) =>
     enqueue(async () => {
       const now = Date.now();
       const persona: Persona = {
@@ -153,6 +167,10 @@ export const useStudio = create<Studio>((set, get) => ({
         grokSources: [],
         voices: [],
         defaults: [],
+        sex: "female",
+        origin: origin === "real" ? "real" : origin === "ai" ? "ai" : "",
+        shapeMode: "detected",
+        chosenShape: "",
       };
       await db.putPersona(persona);
       set({ personas: sortByRecent([persona, ...get().personas]) });
@@ -385,7 +403,7 @@ export const useStudio = create<Studio>((set, get) => ({
       const now = Date.now();
       const post: Post = {
         id: crypto.randomUUID(),
-        title: "New shoot",
+        title: shootTitle(now),
         createdAt: now,
         updatedAt: now,
         instagramUrl: "",
@@ -402,7 +420,16 @@ export const useStudio = create<Studio>((set, get) => ({
         bio: false,
         photo: false,
         light: "reference",
-        lightRatio: "4:1",
+        lightRatio: "1:4",
+        lightPattern: "loop",
+        timeOfDay: "afternoon",
+        naturalLight: "overcast",
+        framing: "reference",
+        shot: "ms",
+        lens: null,
+        aperture: null,
+        sensitivity: null,
+        bustSend: "image",
         overrides: emptyOverrides(),
         costumes: [],
         references: [],
@@ -430,7 +457,7 @@ export const useStudio = create<Studio>((set, get) => ({
       const current = get().posts.find((post) => post.id === id);
       if (!current) return;
       const next: Post = { ...current, ...patch, id: current.id, createdAt: current.createdAt, updatedAt: Date.now() };
-      if (typeof next.title === "string") next.title = next.title.trim().slice(0, 80) || "New shoot";
+      if (typeof next.title === "string") next.title = next.title.trim().slice(0, 80) || shootTitle(current.createdAt);
       await db.putPost(next);
       set({ posts: sortByRecent(get().posts.map((post) => (post.id === id ? next : post))) });
     }),
@@ -598,7 +625,7 @@ export const useStudio = create<Studio>((set, get) => ({
       });
       const after = shotPictureCount(overrides, normalizeCostumes(current.costumes));
       if (after > MAX_OVERRIDE_IMAGES && after > before) {
-        throw new Error("Only two override pictures can go with the face, the body, and the main reference.");
+        throw new Error(`Only ${MAX_OVERRIDE_IMAGES} costume and override pictures can go in one shoot.`);
       }
       const next: Post = { ...current, overrides, updatedAt: Date.now() };
       await db.putPost(next);
@@ -618,7 +645,7 @@ export const useStudio = create<Studio>((set, get) => ({
           normalizeCostumes(current.costumes),
         );
         if (others >= MAX_OVERRIDE_IMAGES) {
-          throw new Error("Only two override pictures can go with the face, the body, and the main reference. Remove one first.");
+          throw new Error(`Only ${MAX_OVERRIDE_IMAGES} costume and override pictures can go in one shoot. Remove one first.`);
         }
       }
       let blobId: string | null = null;
@@ -655,7 +682,7 @@ export const useStudio = create<Studio>((set, get) => ({
       const before = shotPictureCount(normalizeOverrides(current.overrides), costumes);
       const after = shotPictureCount(normalizeOverrides(current.overrides), nextList);
       if (after > MAX_OVERRIDE_IMAGES && after > before) {
-        throw new Error("Only two override pictures can go with the face, the body, and the main reference.");
+        throw new Error(`Only ${MAX_OVERRIDE_IMAGES} costume and override pictures can go in one shoot.`);
       }
       const next: Post = { ...current, costumes: nextList, updatedAt: Date.now() };
       await db.putPost(next);
@@ -674,7 +701,7 @@ export const useStudio = create<Studio>((set, get) => ({
           costumes.filter((item) => item.personaId !== personaId),
         );
         if (others >= MAX_OVERRIDE_IMAGES) {
-          throw new Error("Only two override pictures can go with the face, the body, and the main reference. Remove one first.");
+          throw new Error(`Only ${MAX_OVERRIDE_IMAGES} costume and override pictures can go in one shoot. Remove one first.`);
         }
       }
       let blobId: string | null = null;
@@ -735,6 +762,10 @@ function normalizePersona(persona: Persona): Persona {
     grokSources: persona.grokSources ?? [],
     voices: normalizeVoices(persona.voices),
     defaults: normalizeDefaults(persona.defaults),
+    sex: persona.sex === "male" ? "male" : "female",
+    origin: persona.origin === "ai" || persona.origin === "real" ? persona.origin : "",
+    shapeMode: persona.shapeMode === "chosen" || persona.shapeMode === "custom" ? persona.shapeMode : "detected",
+    chosenShape: typeof persona.chosenShape === "string" ? persona.chosenShape.slice(0, 40) : "",
     analysis: normalizeAnalysis(persona.analysis),
   };
 }
@@ -775,6 +806,15 @@ function normalizePost(post: Post): Post {
     photo: post.photo === true,
     light: normalizeLight(post.light),
     lightRatio: normalizeRatio(post.lightRatio),
+    lightPattern: normalizePattern(post.lightPattern),
+    timeOfDay: normalizeTime(post.timeOfDay),
+    naturalLight: normalizeNatural(post.naturalLight, post.light),
+    framing: normalizeFraming(post.framing),
+    shot: normalizeShot(post.shot),
+    lens: normalizeLens(post.lens),
+    aperture: normalizeAperture(post.aperture),
+    sensitivity: shootSensitivity(post.sensitivity),
+    bustSend: normalizeBustSend(post.bustSend),
     overrides: normalizeOverrides(post.overrides),
     costumes: normalizeCostumes(post.costumes),
     references: post.references ?? [],
@@ -790,6 +830,8 @@ function numberFrames(frames: Frame[]): Frame[] {
       ...frame,
       version,
       status: status === "casting" || status === "taking" ? "taking" : status === "error" ? "error" : "ready",
+      meta: readFrameMeta(frame.meta),
+      refs: readFrameRefs(frame.refs),
     } as Frame;
   });
   if (prepared.every((frame) => frame.version > 0)) return prepared;

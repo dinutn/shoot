@@ -1,6 +1,6 @@
 import { clipStacks, loadClips, saveClips, type Clip } from "@/lib/take/clips";
 import { deleteBlob, getBlob, putBlob } from "@/lib/take/db";
-import { useStudio } from "@/lib/take/store";
+import { shootTitle, useStudio } from "@/lib/take/store";
 import { chosenPersonaIds, coverBlobId, type Persona, type Post } from "@/lib/take/types";
 
 /**
@@ -206,7 +206,7 @@ export async function openFile(file: Blob): Promise<Parcel> {
     const next = settled(post);
     return {
       ...next,
-      title: String(post.title || "New shoot").slice(0, 80),
+      title: String(post.title || shootTitle(typeof post.createdAt === "number" ? post.createdAt : Date.now())).slice(0, 80),
       caption: String(post.caption ?? ""),
       sourceCaption: String(post.sourceCaption ?? ""),
       references: withFile(post.references),

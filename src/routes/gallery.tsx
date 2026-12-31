@@ -778,6 +778,19 @@ function Viewer({
           </button>
         ) : null}
       </div>
+      {item.lines.length ? (
+        <dl
+          key={item.id}
+          className="mx-auto grid max-h-40 w-full max-w-3xl grid-cols-2 gap-x-4 gap-y-2 overflow-y-auto px-4 pb-3 text-[13px] leading-[18px]"
+        >
+          {item.lines.map((line, index) => (
+            <div key={`${line.label}-${index}`} className={line.wide ? "col-span-2 min-w-0" : "min-w-0"}>
+              <dt className="text-[#9a9a9a]">{line.label}</dt>
+              <dd className={line.wide ? "" : "truncate"}>{line.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
       {item.people.length || item.tags.length ? (
         <div className="mx-auto flex w-full max-w-3xl gap-2 overflow-x-auto px-3 pb-3 [scrollbar-width:none]">
           {[...item.people, ...item.tags].map((label) => (

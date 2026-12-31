@@ -33,6 +33,12 @@ export type ClipDraft = {
   productNote: string;
   /** A pasted or uploaded clip. The new video follows this one. */
   videoRefId: string | null;
+  /** Where the used part of the reference video starts, in seconds. */
+  videoIn: number;
+  /** Where that part ends. Empty until the video’s length is known. */
+  videoOut: number | null;
+  /** The saved shot list this clip was filled from, if any. */
+  shotListId: string | null;
 };
 
 const KEY = "studio-clip-draft";
@@ -56,6 +62,9 @@ export function emptyDraft(): ClipDraft {
     productBlobId: null,
     productNote: "",
     videoRefId: null,
+    videoIn: 0,
+    videoOut: null,
+    shotListId: null,
   };
 }
 

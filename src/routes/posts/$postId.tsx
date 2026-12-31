@@ -6,6 +6,8 @@ import { ExportSheet } from "@/components/take/transfer";
 import { PhotoPicker, type LinkPhoto } from "@/components/take/photo-picker";
 import { CropScreen } from "@/components/take/crop-image";
 import { LightPreview } from "@/components/take/light-preview";
+import { CameraPick } from "@/components/take/camera-pick";
+import { LiveWork } from "@/components/take/live-work";
 import { ArrowIcon, CrossIcon, MinusIcon, PlusIcon, TickIcon } from "@/components/take/icons";
 import {
   Choice,
@@ -45,14 +47,19 @@ import {
   fileToJpegBlob,
 } from "@/lib/take/images";
 import { readStep, useCurrentShoot, type Step, useKind } from "@/lib/take/current";
-import { useStudio } from "@/lib/take/store";
+import { shootTitle, isDefaultShootTitle, useStudio } from "@/lib/take/store";
+import { readSensitivity, SENSITIVITIES, useAdmin } from "@/lib/take/admin";
+import { readBodyShape } from "@/lib/take/shape";
 import { onResume } from "@/lib/take/resume";
 import {
   ASPECTS,
   INTERACTIONS,
   MAX_OVERRIDE_IMAGES,
   MAX_PERSONAS,
+  LIGHT_PATTERNS,
   SCENE_PARTS,
+  SHOTS,
+  TIMES_OF_DAY,
   chosenPersonaIds,
   coverBlobId,
   liveOverrides,
@@ -64,6 +71,13 @@ import {
   PHOTO_LIMIT,
   bodyViewLabel,
   bodySizeLine,
+  bustLock,
+  bustLook,
+  bustMath,
+  bustReady,
+  bustSolve,
+  defaultScaleLock,
+  modelSex,
   slugName,
   stampConfidence,
   viewIsOpen,
@@ -72,10 +86,13 @@ import {
   nextVersion,
   versionName,
   type AspectId,
+  type DefaultScale,
   type Frame,
   type Persona,
+  type Post,
   type ScenePartId,
 } from "@/lib/take/types";
+import { photoLines } from "@/lib/take/library";
 import { readTags } from "@/lib/take/photo-tags";
 import {
   faceLine,
@@ -101,6 +118,18 @@ export const Route = createFileRoute("/posts/$postId")({
   component: PostPage,
 });
 
+function shapeWords(person: Persona): string {
+  if (person.origin === "real") return "";
+  const form = person.analysis?.body?.form;
+  if (!form) return "";
+  if (person.shapeMode === "custom") {
+    return `Silhouette is custom. Keep the waist and hip as written. This is not the bust shape. Glute size ${form.glute} head-widths.`;
+  }
+  const shape = readBodyShape(form, modelSex(person.sex));
+  const name = person.shapeMode === "chosen" && person.chosenShape ? person.chosenShape : shape.name;
+  return `Silhouette is ${name}. ${shape.keep} This is the waist and hip, not the bust shape. Glute size ${form.glute} head-widths.`;
+}
+
 function frameAspect(aspect: AspectId): string {
   if (aspect === "1:1") return "aspect-square";
   if (aspect === "9:16") return "aspect-[9/16]";
@@ -111,6 +140,7 @@ function personStatus(person: Persona, measured: MeasuredFace | null): string {
   if (!photosOf(person, "face").length) return "Needs a face";
   if (!photosOf(person, "body").length) return "Needs a body";
   if (!personaCanTake(person)) return "Needs a reading";
+  if (bustReady(person)) return modelSex(person.sex) === "male" ? "Needs a glute shape" : "Needs bust and glute shape";
   return measured ? `${measured.score}% face match` : "Face not measured yet";
 }
 
@@ -120,12 +150,28 @@ function identityLine(person: Persona): string {
   const measured = face
     ? `Shape: ${face.shape}. Eyes: ${face.eyes}. Brows: ${face.brows}. Nose: ${face.nose}. Lips: ${face.lips}. Skin: ${face.skin}. Marks: ${face.marks}. Hair: ${[hair?.length, hair?.color, hair?.style].filter(Boolean).join(" ")}.`
     : "";
-  const sizes = bodySizeLine(person.analysis?.body?.form);
+  const sizes =
+    person.origin === "real"
+      ? ""
+      : [
+          bustLock(person.name, person.analysis?.body?.form, person.analysis?.body?.type, modelSex(person.sex)),
+          bodySizeLine(person.analysis?.body?.form, modelSex(person.sex)),
+          shapeWords(person),
+        ]
+          .filter(Boolean)
+          .join(" ");
   const kept = (person.defaults ?? []).filter((item) => item.enabled);
+  const pictured = kept.filter((item) => item.blobId);
   const defaults = kept.length
-    ? `Always keep these on this person: ${kept.map((item) => (item.note ? `${item.name}, ${item.note}` : item.name)).join(". ")}.`
+    ? kept
+        .map((item) =>
+          item.note.trim()
+            ? `${item.name}. How to use${item.blobId ? " the picture" : ""}: ${item.note.trim()}.`
+            : item.name,
+        )
+        .join(" ")
     : "";
-  const parts = [measured, sizes, defaults, person.analysis?.imagePrompt ?? ""];
+  const parts = [sizes, defaultScaleLock(person.name, pictured), measured, defaults, person.analysis?.imagePrompt ?? ""];
   for (const source of person.grokSources ?? []) {
     const line = source.visualIdentity.trim();
     if (!line || parts.some((part) => part.includes(line.slice(0, 48)))) continue;
@@ -140,7 +186,7 @@ function message(error: unknown): string {
 
 function interrupted(error: unknown): boolean {
   const text = message(error);
-  return /load failed|failed to fetch|network|abort|interrupted|not an object|timed out/i.test(
+  return /load failed|failed to fetch|network|abort|interrupted|not an object|timed out|cancel|offline|background|paused|connection/i.test(
     text,
   );
 }
@@ -161,19 +207,10 @@ const CHECKING = "Checking the face";
 
 const shootsInFlight = new Set<string>();
 
-function whenActive(): Promise<void> {
-  if (typeof document === "undefined" || document.visibilityState !== "hidden")
-    return Promise.resolve();
-  return new Promise((resolve) => {
-    const done = () => {
-      if (document.visibilityState === "hidden") return;
-      document.removeEventListener("visibilitychange", done);
-      window.removeEventListener("focus", done);
-      resolve();
-    };
-    document.addEventListener("visibilitychange", done);
-    window.addEventListener("focus", done);
-  });
+function pageHidden(): boolean {
+  if (typeof document === "undefined") return false;
+  if (document.visibilityState !== "hidden") return false;
+  return typeof document.hasFocus !== "function" || !document.hasFocus();
 }
 
 const CREATIVE = ["costume", "pose", "expression", "environment"] as const;
@@ -264,6 +301,11 @@ function PostStudio({ postId }: { postId: string }) {
   const [creativeTab, setCreativeTab] = useState<(typeof CREATIVE)[number]>("costume");
   const resumeRef = useRef<() => void>(() => undefined);
   const stopRequested = useRef(false);
+  const accountSensitivity = useAdmin((state) => state.sensitivity);
+  const loadAdmin = useAdmin((state) => state.load);
+  useEffect(() => {
+    loadAdmin();
+  }, [loadAdmin]);
 
   useEffect(() => {
     remember(postId);
@@ -275,7 +317,6 @@ function PostStudio({ postId }: { postId: string }) {
 
   useEffect(() => {
     const kick = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       resumeRef.current();
     };
     kick();
@@ -389,9 +430,9 @@ function PostStudio({ postId }: { postId: string }) {
       sourceCaption: caption || current?.sourceCaption || "",
       caption: current?.caption || caption || "",
       title:
-        current && !/^New (post|shoot)$/.test(current.title)
+        current && !isDefaultShootTitle(current.title)
           ? current.title
-          : handle || current?.title || "New shoot",
+          : handle || current?.title || shootTitle(current?.createdAt),
     });
   }
 
@@ -430,6 +471,7 @@ function PostStudio({ postId }: { postId: string }) {
   }
 
   async function runTake(frame: Frame, sceneBlobId: string) {
+    if (pageHidden()) return;
     const livePost = useStudio.getState().posts.find((item) => item.id === postId);
     const ids = chosenPersonaIds(livePost ?? { personaId: null });
     const selected = ids
@@ -465,36 +507,35 @@ function PostStudio({ postId }: { postId: string }) {
       bodyDataUrl: string;
       bodyRefs: { dataUrl: string; view: string }[];
       faceSheet: { dataUrl: string; count: number } | null;
+      /** Sent on its own so a long face note cannot cut the bust size off. */
+      sizes: string;
+      /** Head-widths, written onto the body picture and the shoot reference. */
+      bust: number | null;
+      bustShape: string;
+      cup: string;
+      sex: "female" | "male";
+      glute: number | null;
+      gluteShape: string;
       /** The main face was cropped by hand, so the server must not trim it again. */
       faceWhole: boolean;
       bodySheet: { dataUrl: string; count: number; views: string[] } | null;
       costumeNote: string;
       costumeDataUrl: string;
-      defaults: { name: string; note: string; dataUrl: string }[];
+      defaults: { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[];
     }[] = [];
     for (const person of selected) {
       const faces = photosOf(person, "face");
       const coverId = coverBlobId(person);
       const cover = faces.find((photo) => photo.blobId === coverId) ?? faces[0];
-      const ordered = [cover, ...faces.filter((photo) => photo.id !== cover?.id)].filter(
-        (photo): photo is NonNullable<typeof photo> => Boolean(photo),
-      );
       const faceBlobs: Blob[] = [];
       const whole: boolean[] = [];
-      for (const photo of ordered) {
-        const blob = await getBlob(photo.blobId);
-        if (!blob) continue;
-        faceBlobs.push(blob);
-        whole.push(photo.cropped === true);
+      const coverBlob = cover ? await getBlob(cover.blobId) : null;
+      if (coverBlob) {
+        faceBlobs.push(coverBlob);
+        whole.push(cover.cropped === true);
       }
       const faceDataUrls = faceBlobs[0] ? [await blobToApiDataUrl(faceBlobs[0])] : [];
-      const faceSheet =
-        faceBlobs.length > 1
-          ? {
-              dataUrl: await blobToDataUrl(await viewSheet(faceBlobs, "face", whole)),
-              count: faceBlobs.length,
-            }
-          : null;
+      const faceSheet = null;
       if (!faceDataUrls.length) {
         await patchFrame(postId, frame.id, {
           status: "error",
@@ -503,26 +544,15 @@ function PostStudio({ postId }: { postId: string }) {
         return;
       }
       const bodyViews: { blob: Blob; view: string }[] = [];
-      for (const photo of pickBodyPhotos(photosOf(person, "body"), PHOTO_LIMIT)) {
-        const blob = await getBlob(photo.blobId);
-        if (blob) bodyViews.push({ blob, view: photo.view ?? "" });
+      const firstBody = pickBodyPhotos(photosOf(person, "body"), 1)[0];
+      if (firstBody) {
+        const blob = await getBlob(firstBody.blobId);
+        if (blob) bodyViews.push({ blob, view: firstBody.view ?? "" });
       }
       const bodyRefs = bodyViews[0]
         ? [{ dataUrl: await blobToApiDataUrl(bodyViews[0].blob), view: bodyViews[0].view }]
         : [];
-      const bodySheet =
-        bodyViews.length > 1
-          ? {
-              dataUrl: await blobToDataUrl(
-                await viewSheet(
-                  bodyViews.map((item) => item.blob),
-                  "body",
-                ),
-              ),
-              count: bodyViews.length,
-              views: bodyViews.map((item) => item.view),
-            }
-          : null;
+      const bodySheet = null;
       if (!continuing && !bodyRefs.length) {
         await patchFrame(postId, frame.id, {
           status: "error",
@@ -539,20 +569,40 @@ function PostStudio({ postId }: { postId: string }) {
         if (costumeBlob)
           costumeDataUrl = await blobToApiDataUrl(await coverOverridePerson(costumeBlob));
       }
-      const defaults: { name: string; note: string; dataUrl: string }[] = [];
+      const defaults: { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[] = [];
       for (const item of (person.defaults ?? []).filter((entry) => entry.enabled).slice(0, 8)) {
         let dataUrl = "";
-        if (item.blobId && defaults.filter((entry) => entry.dataUrl).length < 2) {
+        if (item.blobId && defaults.filter((entry) => entry.dataUrl).length < 4) {
           const blob = await getBlob(item.blobId);
           if (blob) dataUrl = await blobToApiDataUrl(blob);
         }
-        defaults.push({ name: item.name, note: item.note, dataUrl });
+        defaults.push({ name: item.name, note: item.note, dataUrl, scale: item.scale ?? null });
       }
+      const real = person.origin === "real";
       people.push({
         name: person.name,
         imagePrompt: identityLine(person),
+        sizes: [
+          real
+            ? ""
+            : bustLock(person.name, person.analysis?.body?.form, person.analysis?.body?.type, modelSex(person.sex)),
+          real ? "" : bodySizeLine(person.analysis?.body?.form, modelSex(person.sex)),
+          real ? "" : shapeWords(person),
+          defaultScaleLock(
+            person.name,
+            defaults.filter((item) => item.dataUrl),
+          ),
+        ]
+          .filter(Boolean)
+          .join(" "),
+        bust: real ? null : person.analysis?.body?.form?.chest ?? null,
+        bustShape: real ? "" : person.analysis?.body?.form?.bustShape ?? "",
+        cup: real ? "" : person.analysis?.body?.form?.cup ?? "",
+        sex: modelSex(person.sex),
+        glute: real ? null : person.analysis?.body?.form?.glute ?? null,
+        gluteShape: real ? "" : person.analysis?.body?.form?.gluteShape ?? "",
         faceDataUrls,
-        bodyDataUrl: bodyRefs[0]?.dataUrl ?? "",
+        bodyDataUrl: "",
         bodyRefs,
         faceSheet,
         faceWhole: whole[0] === true,
@@ -596,7 +646,7 @@ function PostStudio({ postId }: { postId: string }) {
     ) {
       await patchFrame(postId, frame.id, {
         status: "error",
-        error: "Only two override pictures can go with the face, the body, and the main reference.",
+        error: `Only ${MAX_OVERRIDE_IMAGES} costume and override pictures can go in one shoot.`,
       });
       return;
     }
@@ -626,8 +676,8 @@ function PostStudio({ postId }: { postId: string }) {
     try {
       const first = people[0];
       const payload = {
-        faceDataUrls: first?.faceDataUrls ?? [],
-        bodyDataUrl: first?.bodyDataUrl ?? "",
+        faceDataUrls: [],
+        bodyDataUrl: "",
         people,
         interaction: livePost?.interaction ?? "reference",
         sceneDataUrl: sceneBlob ? await blobToApiDataUrl(sceneBlob) : "",
@@ -641,7 +691,16 @@ function PostStudio({ postId }: { postId: string }) {
         bio: livePost?.bio === true,
         photo: livePost?.photo === true,
         light: livePost?.light ?? "reference",
-        lightRatio: livePost?.lightRatio ?? "4:1",
+        lightRatio: livePost?.lightRatio ?? "1:4",
+        lightPattern: livePost?.lightPattern ?? "loop",
+        timeOfDay: livePost?.timeOfDay ?? "afternoon",
+        naturalLight: livePost?.naturalLight ?? "overcast",
+        framing: livePost?.framing ?? "reference",
+        shot: livePost?.shot ?? "ms",
+        lens: livePost?.lens ?? null,
+        aperture: livePost?.aperture ?? null,
+        sensitivity: livePost?.sensitivity ?? readSensitivity(),
+        bustSend: livePost?.bustSend === "prompt" ? "prompt" : "image",
       };
       const stored = useStudio
         .getState()
@@ -657,14 +716,18 @@ function PostStudio({ postId }: { postId: string }) {
         jobId = crypto.randomUUID();
         await patchFrame(postId, frame.id, { jobId, status: "taking", error: undefined });
       }
-      await whenActive();
+      if (pageHidden()) return;
       if (stopRequested.current) {
         await stopTake({ data: { jobId } }).catch(() => undefined);
         await patchFrame(postId, frame.id, { status: "error", error: "Stopped." });
         await removeFrame(postId, frame.id);
         return;
       }
-      const started = await beginTake({ data: { ...payload, jobId } });
+      let started = await beginTake({ data: { ...payload, jobId } });
+      if (!started?.jobId && !(started && "ok" in started && started.ok === false)) {
+        await sleep(700);
+        started = await beginTake({ data: { ...payload, jobId } });
+      }
       if (stopRequested.current || (started && "stopped" in started && started.stopped)) {
         await stopTake({ data: { jobId } }).catch(() => undefined);
         await patchFrame(postId, frame.id, { status: "error", error: "Stopped." });
@@ -675,7 +738,7 @@ function PostStudio({ postId }: { postId: string }) {
         await patchFrame(postId, frame.id, { status: "error", error: started.error });
         return;
       }
-      if (!started?.jobId) throw new Error("The shoot didn’t start.");
+      if (!started?.jobId) throw new Error("The shoot didn’t start. Try once more.");
       jobId = started.jobId;
       for (let beat = 0; beat < 160; beat += 1) {
         if (stopRequested.current) {
@@ -684,7 +747,7 @@ function PostStudio({ postId }: { postId: string }) {
           await removeFrame(postId, frame.id);
           return;
         }
-        await whenActive();
+        if (pageHidden()) return;
         const status = await readTake({ data: { jobId } });
         if (
           stopRequested.current ||
@@ -700,7 +763,11 @@ function PostStudio({ postId }: { postId: string }) {
           return;
         }
         if (status && "status" in status && status.status === "ready" && status.dataUrl) {
-          const blob = await fileToJpegBlob(dataUrlToBlob(status.dataUrl), 1440, 0.9);
+          const raw = dataUrlToBlob(status.dataUrl);
+          const blob =
+            raw.type === "image/jpeg" && raw.size > 0 && raw.size <= 1_200_000
+              ? raw
+              : await fileToJpegBlob(raw, 1280, 0.82);
           const blobId = crypto.randomUUID();
           await putBlob(blobId, blob);
           await patchFrame(postId, frame.id, {
@@ -710,25 +777,47 @@ function PostStudio({ postId }: { postId: string }) {
             tags: undefined,
             words: undefined,
             match: undefined,
+            refs:
+              status.sent?.length || status.held?.length
+                ? { sent: status.sent ?? [], held: status.held ?? [] }
+                : undefined,
+            meta: livePost
+              ? [
+                  ...photoLines(livePost, frame, selected),
+                  ...(status.sent?.length
+                    ? [{ label: "Sent", value: status.sent.join(", "), wide: true as const }]
+                    : []),
+                  ...(status.held?.length
+                    ? [{ label: "Not sent", value: status.held.join(", "), wide: true as const }]
+                    : []),
+                ]
+              : undefined,
           });
           void readTags(postId, frame.id);
-          await measureFrame(postId, frame.id);
+          void measureFrame(postId, frame.id);
           return;
         }
         if (status && "error" in status && status.error) {
           await patchFrame(postId, frame.id, { status: "error", error: status.error });
           return;
         }
-        await sleep(1000);
+        await sleep(400);
       }
       restart = true;
     } catch (err) {
-      if (interrupted(err)) {
-        await patchFrame(postId, frame.id, { status: "taking", error: undefined });
-        restart = true;
+      if (interrupted(err) || pageHidden()) {
+        restart = !pageHidden();
         return;
       }
-      await patchFrame(postId, frame.id, { status: "error", error: shootError(err) });
+      try {
+        await patchFrame(postId, frame.id, { status: "error", error: shootError(err) });
+      } catch (saveErr) {
+        if (interrupted(saveErr) || pageHidden()) {
+          restart = !pageHidden();
+          return;
+        }
+        throw saveErr;
+      }
     } finally {
       shootsInFlight.delete(frame.id);
       void refreshUsage();
@@ -766,8 +855,14 @@ function PostStudio({ postId }: { postId: string }) {
       setError(`Add a clothed body photo for ${person.name}.`);
       return false;
     }
-    if (person.analysis && !person.analysis.refused && person.analysis.imagePrompt.trim())
+    if (person.analysis && !person.analysis.refused && person.analysis.imagePrompt.trim()) {
+      const missing = bustReady(person);
+      if (missing) {
+        setError(missing);
+        return false;
+      }
       return true;
+    }
     setProgress("Reading the person…");
     const cover = faces.find((photo) => photo.id === person.coverPhotoId) ?? faces[0];
     const facePick = [...(cover ? [cover] : []), ...faces.filter((photo) => photo !== cover)];
@@ -797,19 +892,35 @@ function PostStudio({ postId }: { postId: string }) {
       .filter(Boolean)
       .join("\n")
       .slice(0, 700);
-    const result = await analyzePersona({ data: { images, faceCount: loadedFaces, note, views } });
+    const result = await analyzePersona({
+      data: { images, faceCount: loadedFaces, note, views, sex: modelSex(person.sex) },
+    });
     if (!result.ok) {
       setError(result.error);
       return false;
     }
+    const keepForm = person.origin === "ai" && (person.shapeMode === "chosen" || person.shapeMode === "custom");
+    const kept = {
+      ...result.analysis,
+      body: {
+        ...result.analysis.body,
+        form: keepForm ? person.analysis?.body?.form ?? result.analysis.body.form : result.analysis.body.form,
+      },
+    };
     await patchPersona(person.id, {
-      analysis: stampConfidence(result.analysis, person),
+      analysis: stampConfidence(kept, person),
       photos: withViews(
         useStudio.getState().personas.find((item) => item.id === person.id)?.photos ??
           person.photos,
         new Map(sent.map((photo, index) => [photo.id, result.views[index] ?? ""])),
       ),
     });
+    const saved = useStudio.getState().personas.find((item) => item.id === person.id);
+    const missing = bustReady(saved ?? { ...person, analysis: kept });
+    if (missing) {
+      setError(missing);
+      return false;
+    }
     return true;
   }
 
@@ -878,7 +989,7 @@ function PostStudio({ postId }: { postId: string }) {
     }
     if (shotPictureCount(livePost.overrides, livePost.costumes ?? []) > MAX_OVERRIDE_IMAGES) {
       setError(
-        "Only two override pictures can go with the face, the body, and the main reference.",
+        `Only ${MAX_OVERRIDE_IMAGES} costume and override pictures can go in one shoot.`,
       );
       return;
     }
@@ -1297,6 +1408,7 @@ function PostStudio({ postId }: { postId: string }) {
   const readyFrames = frames.filter((frame) => frame.status === "ready" && frame.blobId);
   const kept = readyFrames.filter((frame) => frame.keep !== false);
   const viewing = frames[Math.min(stack, Math.max(0, frames.length - 1))];
+  const swipe = useRef({ x: 0, y: 0 });
   const go = (next: Step) =>
     void navigate({ to: "/posts/$postId", params: { postId }, search: { step: next } });
 
@@ -1348,7 +1460,7 @@ function PostStudio({ postId }: { postId: string }) {
   );
 
   if (step === "edit") {
-    const taking = frames.find((frame) => frame.status === "taking");
+    const takingFrames = frames.filter((frame) => frame.status === "taking");
     return (
       <>
         <PageTitle
@@ -1358,6 +1470,7 @@ function PostStudio({ postId }: { postId: string }) {
         <KindSwitch kind="photo" />
         <div className="grid gap-5">
           {messages}
+          <LiveWork exceptPost={postId} />
           {frames.length === 0 ? (
             <EmptyBox title="No photos yet" body="What you shoot shows up here.">
               <Button variant="secondary" data-explore="" onClick={() => go("shoot")}>
@@ -1379,8 +1492,24 @@ function PostStudio({ postId }: { postId: string }) {
                   {readyFrames.length} of {frames.length} {frames.length === 1 ? "photo" : "photos"}{" "}
                   ready
                 </p>
-                {taking ? (
-                  <ShootProgress startedAt={taking?.startedAt} label={progress || "Shooting"} />
+                {takingFrames.length ? (
+                  <div className="grid gap-3">
+                    {takingFrames.map((frame) => {
+                      const place = frames.findIndex((item) => item.id === frame.id) + 1;
+                      const label =
+                        takingFrames.length === 1
+                          ? progress ||
+                            (frames.length > 1 ? `Photo ${place} of ${frames.length}` : "Shooting")
+                          : `Photo ${place} of ${frames.length}`;
+                      return (
+                        <ShootProgress
+                          key={frame.id}
+                          startedAt={frame.startedAt ?? frame.createdAt}
+                          label={label}
+                        />
+                      );
+                    })}
+                  </div>
                 ) : (
                   <div className="h-1.5 overflow-hidden rounded-full bg-line">
                     <div
@@ -1412,6 +1541,21 @@ function PostStudio({ postId }: { postId: string }) {
                     <>
                       <div
                         className={`relative overflow-hidden rounded-lg md:mx-auto ${viewing.aspect === "9:16" ? "md:max-w-[19rem]" : "md:max-w-md"} ${viewing.keep !== false && viewing.blobId ? "ring-[2.5px] ring-ink" : ""}`}
+                        onTouchStart={(event) => {
+                          const touch = event.changedTouches[0];
+                          if (!touch) return;
+                          swipe.current = { x: touch.clientX, y: touch.clientY };
+                        }}
+                        onTouchEnd={(event) => {
+                          const touch = event.changedTouches[0];
+                          if (!touch || frames.length < 2) return;
+                          const dx = touch.clientX - swipe.current.x;
+                          const dy = touch.clientY - swipe.current.y;
+                          if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy)) return;
+                          setStack((index) =>
+                            Math.min(frames.length - 1, Math.max(0, index + (dx < 0 ? 1 : -1))),
+                          );
+                        }}
                       >
                         <FramePicture frame={viewing} label={versionName(viewing.version)} />
                         {viewing.status === "ready" && viewing.blobId ? (
@@ -1464,6 +1608,7 @@ function PostStudio({ postId }: { postId: string }) {
                     <FaceMatchPanel
                       key={`${viewing.id}-match`}
                       frame={viewing}
+                      post={post}
                       people={pickedPeople}
                       onMeasure={() => measureFrame(postId, viewing.id)}
                     />
@@ -1643,6 +1788,11 @@ function PostStudio({ postId }: { postId: string }) {
   ]
     .filter(Boolean)
     .join(", ");
+  const levelName = (id: string | null | undefined) =>
+    SENSITIVITIES.find((item) => item.id === id)?.label ?? "Off";
+  const sensitivityStatus = post.sensitivity
+    ? levelName(post.sensitivity)
+    : `Account, ${levelName(accountSensitivity)}`;
   const lookStatus = [
     post.realistic ? "Realistic look" : "",
     post.amateur ? "Amateur photography" : "",
@@ -1651,17 +1801,22 @@ function PostStudio({ postId }: { postId: string }) {
   ]
     .filter(Boolean)
     .join(", ");
+  const patternLabel = LIGHT_PATTERNS.find((item) => item.id === post.lightPattern)?.label ?? "";
+  const timeLabel = TIMES_OF_DAY.find((item) => item.id === post.timeOfDay)?.label ?? "";
   const lightStatus =
     post.light === "studio"
-      ? `Studio, ${post.lightRatio}`
-      : post.light === "ambient"
-        ? "Only the light in the place"
-        : post.light === "natural-soft"
-          ? "Natural, soft"
-          : post.light === "natural-hard"
-            ? "Natural, hard"
-            : "";
-  const cameraStatus = [live("camera") ? "Angle" : "", live("framing") ? "Framing" : ""]
+      ? `Studio, ${patternLabel}, ${post.lightRatio}`
+      : post.light === "natural"
+        ? `Natural, ${timeLabel}, ${post.naturalLight === "hard" ? "hard" : "overcast"}`
+        : "";
+  const shotLabel = SHOTS.find((item) => item.id === post.shot)?.label ?? "";
+  const cameraStatus = [
+    post.framing === "professional" ? `Professional, ${shotLabel}` : post.framing === "amateur" ? "Amateur" : "",
+    post.lens ? `${post.lens}mm` : "",
+    post.aperture != null ? `f/${post.aperture}` : "",
+    live("camera") ? "Angle" : "",
+    live("framing") ? "Framing note" : "",
+  ]
     .filter(Boolean)
     .join(", ");
 
@@ -1699,8 +1854,7 @@ function PostStudio({ postId }: { postId: string }) {
   const limitNote =
     pictured >= MAX_OVERRIDE_IMAGES ? (
       <p className="mt-3 text-[13px] leading-[18px] text-muted">
-        {MAX_OVERRIDE_IMAGES} pictures is the most one shoot can take here. You can still describe
-        the rest in words.
+        {MAX_OVERRIDE_IMAGES} costume and override pictures is the most. They share one reference board with the defaults. You can still describe the rest in words.
       </p>
     ) : null;
 
@@ -2082,17 +2236,141 @@ function PostStudio({ postId }: { postId: string }) {
                 onToggle={() => void patchPost(postId, { photo: !post.photo })}
               />
             </Fold>
+            <Fold title="Sensitivity" status={sensitivityStatus}>
+              <p className="mb-3 text-[13px] leading-[18px] text-muted">
+                Account is {levelName(accountSensitivity)}. Pick a level here and this shoot uses
+                that instead. It still never makes prohibited sexual content.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Choice
+                  on={post.sensitivity == null}
+                  onClick={() => void patchPost(postId, { sensitivity: null })}
+                >
+                  Account
+                </Choice>
+                {SENSITIVITIES.map((level) => (
+                  <Choice
+                    key={level.id}
+                    on={post.sensitivity === level.id}
+                    onClick={() => void patchPost(postId, { sensitivity: level.id })}
+                  >
+                    {level.label}
+                  </Choice>
+                ))}
+              </div>
+              <p className="mt-3 text-[13px] leading-[18px] text-muted">
+                {(post.sensitivity
+                  ? SENSITIVITIES.find((item) => item.id === post.sensitivity)
+                  : SENSITIVITIES.find((item) => item.id === accountSensitivity)
+                )?.note ?? ""}
+              </p>
+            </Fold>
+            <Fold title="Bust" status={post.bustSend === "prompt" ? "Prompt" : "Diagram"}>
+              <Switch
+                label="Send bust as a prompt"
+                note="Off sends the diagram. On sends only the equation. No bust picture goes out."
+                on={post.bustSend === "prompt"}
+                onToggle={() =>
+                  void patchPost(postId, { bustSend: post.bustSend === "prompt" ? "image" : "prompt" })
+                }
+              />
+              <div className="mt-3 grid gap-4">
+                {pickedPeople.filter((person) => modelSex(person.sex) !== "male").length === 0 ? (
+                  <p className="text-[13px] leading-[18px] text-muted">Select a model to see the bust calculation.</p>
+                ) : (
+                  pickedPeople
+                    .filter((person) => modelSex(person.sex) !== "male")
+                    .map((person) => {
+                      const form = person.analysis?.body?.form;
+                      const model = form ? bustSolve(form.chest, form.bustShape, form.cup) : null;
+                      return (
+                        <div key={person.id}>
+                          <p className="text-sm font-semibold">{person.name}</p>
+                          {model ? (
+                            <>
+                              <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2">
+                                <div>
+                                  <dt className="text-[13px] leading-[18px] text-muted">Shape</dt>
+                                  <dd className="text-sm font-semibold">{model.shape}</dd>
+                                </div>
+                                <div>
+                                  <dt className="text-[13px] leading-[18px] text-muted">Cup</dt>
+                                  <dd className="text-sm font-semibold">
+                                    {model.cup} · {model.inches} in
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt className="text-[13px] leading-[18px] text-muted">Width</dt>
+                                  <dd className="text-sm font-semibold">{model.width.toFixed(2)}</dd>
+                                </div>
+                                <div>
+                                  <dt className="text-[13px] leading-[18px] text-muted">Projects</dt>
+                                  <dd className="text-sm font-semibold">{model.forward.toFixed(2)}</dd>
+                                </div>
+                                <div>
+                                  <dt className="text-[13px] leading-[18px] text-muted">Fullest point</dt>
+                                  <dd className="text-sm font-semibold">{model.apex} down</dd>
+                                </div>
+                                <div>
+                                  <dt className="text-[13px] leading-[18px] text-muted">Volume</dt>
+                                  <dd className="text-sm font-semibold">
+                                    {model.upper} upper, {model.lower} lower
+                                  </dd>
+                                </div>
+                              </dl>
+                              <p className="mt-2 text-[13px] leading-[18px] text-muted">
+                                {post.bustSend === "prompt"
+                                  ? "Prompt is on. The shoot sends these words and no bust picture."
+                                  : "The diagram is drawn from this equation."}
+                              </p>
+                              {post.bustSend === "prompt" ? (
+                                <p className="mt-2 text-[13px] leading-[18px] text-ink-soft">
+                                  {bustLook(form?.chest ?? 0, form?.bustShape, form?.cup)}
+                                </p>
+                              ) : (
+                                <p className="mt-2 font-mono text-[13px] leading-[18px] text-ink-soft">
+                                  {bustMath(form?.chest ?? 0, form?.bustShape, form?.cup)}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <p className="mt-1 text-[13px] leading-[18px] text-muted">
+                              Set a bust shape and cup on this model.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })
+                )}
+              </div>
+            </Fold>
             <Fold title="Lighting" status={lightStatus}>
               <LightPreview
                 blobId={(references.find((item) => item.selected) ?? references[0])?.blobId ?? null}
                 light={post.light}
                 ratio={post.lightRatio}
-                onPick={(light) => void patchPost(postId, { light })}
+                pattern={post.lightPattern}
+                time={post.timeOfDay}
+                naturalLight={post.naturalLight}
+                onLight={(light) => void patchPost(postId, { light })}
                 onRatio={(lightRatio) => void patchPost(postId, { light: "studio", lightRatio })}
+                onPattern={(lightPattern) => void patchPost(postId, { light: "studio", lightPattern })}
+                onTime={(timeOfDay) => void patchPost(postId, { light: "natural", timeOfDay })}
+                onNatural={(naturalLight) => void patchPost(postId, { light: "natural", naturalLight })}
               />
             </Fold>
             <Fold title="Camera" status={cameraStatus}>
-              <div className="grid gap-5">
+              <CameraPick
+                framing={post.framing}
+                shot={post.shot}
+                lens={post.lens}
+                aperture={post.aperture}
+                onFraming={(framing) => void patchPost(postId, { framing })}
+                onShot={(shot) => void patchPost(postId, { framing: "professional", shot })}
+                onLens={(lens) => void patchPost(postId, { lens })}
+                onAperture={(aperture) => void patchPost(postId, { aperture })}
+              />
+              <div className="mt-5 grid gap-5">
                 {partEditor("camera")}
                 {partEditor("framing")}
               </div>
@@ -2282,9 +2560,9 @@ function ShootProgress({ startedAt, label }: { startedAt?: number; label: string
     return () => window.clearInterval(timer);
   }, []);
   const elapsed = startedAt ? Math.max(0, now - startedAt) : 0;
-  const steady = Math.min(1, elapsed / 55_000);
-  const creep = elapsed > 55_000 ? 1 - Math.exp(-(elapsed - 55_000) / 70_000) : 0;
-  const value = Math.min(96, Math.round(4 + steady * 82 + creep * 10));
+  const steady = Math.min(1, elapsed / 18_000);
+  const creep = elapsed > 18_000 ? 1 - Math.exp(-(elapsed - 18_000) / 36_000) : 0;
+  const value = Math.min(96, Math.round(6 + steady * 74 + creep * 16));
   return (
     <div>
       <div className="mb-2 flex items-center justify-between gap-3 text-[13px] text-muted">
@@ -2335,10 +2613,12 @@ function FramePicture({ frame, label }: { frame: Frame; label: string }) {
 /** How closely the face in this photo matches the model's own photos. */
 function FaceMatchPanel({
   frame,
+  post,
   people,
   onMeasure,
 }: {
   frame: Frame;
+  post: Post;
   people: Persona[];
   onMeasure: () => Promise<unknown>;
 }) {
@@ -2347,10 +2627,26 @@ function FaceMatchPanel({
   const line = faceLine();
   const match = frame.match;
   const low = lowMatch(match, line);
-  if (!match && !people.length) return null;
+  const stored = (frame.meta?.length ? frame.meta : photoLines(post, frame, people)).filter(
+    (item) => item.label !== "Face" && item.label !== "Sent" && item.label !== "Not sent",
+  );
+  const liveBust = stored.some((item) => item.label === "Bust shape" || item.label.endsWith(" Bust shape"))
+    ? []
+    : photoLines(post, frame, people).filter(
+        (item) =>
+          item.label === "Bust shape" ||
+          item.label === "Bust size" ||
+          item.label === "Bust curve" ||
+          item.label.endsWith(" Bust shape") ||
+          item.label.endsWith(" Bust size") ||
+          item.label.endsWith(" Bust curve"),
+      );
+  const lines = [...stored, ...liveBust];
+  const sent = frame.refs?.sent ?? [];
+  const held = frame.refs?.held ?? [];
   return (
     <Panel>
-      <h2 className="text-base font-semibold leading-5">Face match</h2>
+      <h2 className="text-base font-semibold leading-5">Details</h2>
       {match ? (
         <ul className="mt-1.5 grid gap-1.5">
           {match.map((item) => (
@@ -2392,8 +2688,46 @@ function FaceMatchPanel({
           ? "The face check didn’t load. Try again."
           : low
             ? `Below your ${line}% line. The face may not look like them. Shoot it again, or keep it if you’re happy.`
-            : "Measured against every face photo of the model, on this device."}
+            : match
+              ? "Measured against every face photo of the model, on this device."
+              : "The face has not been measured yet."}
       </p>
+      <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
+        {lines.map((item) => (
+          <div key={item.label} className={item.wide ? "col-span-2" : undefined}>
+            <dt className="text-[13px] leading-[18px] text-muted">{item.label}</dt>
+            <dd className="text-sm font-semibold leading-5 text-ink">{item.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <h3 className="mt-4 text-sm font-semibold leading-5">Sent</h3>
+      {sent.length ? (
+        <ul className="mt-1 grid gap-1">
+          {sent.map((item, index) => (
+            <li key={`${item}-${index}`} className="text-sm leading-5 text-ink-soft">
+              {item}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-1 text-[13px] leading-[18px] text-muted">
+          This photograph was shot before references were recorded.
+        </p>
+      )}
+      <h3 className="mt-3 text-sm font-semibold leading-5">Didn’t go through</h3>
+      {held.length ? (
+        <ul className="mt-1 grid gap-1">
+          {held.map((item, index) => (
+            <li key={`${item}-${index}`} className="text-sm leading-5 text-ink-soft">
+              {item}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-1 text-[13px] leading-[18px] text-muted">
+          {sent.length ? "Every reference picture was sent." : "Not recorded for this photograph."}
+        </p>
+      )}
     </Panel>
   );
 }

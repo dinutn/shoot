@@ -56,6 +56,13 @@ export const PostIcon = ({ on }: Props) => (
     <path d="M20.5 3.5l-10 10" stroke={on ? "var(--color-card)" : "currentColor"} />
   </Icon>
 );
+export const ShotsIcon = ({ on }: Props) => (
+  <Icon>
+    <rect fill={fill(on)} x="4" y="3.5" width="16" height="4.2" rx="1" />
+    <rect fill={fill(on)} x="4" y="9.9" width="16" height="4.2" rx="1" />
+    <rect fill={fill(on)} x="4" y="16.3" width="16" height="4.2" rx="1" />
+  </Icon>
+);
 export const GalleryIcon = ({ on }: Props) => (
   <Icon>
     <rect fill={fill(on)} x="3.5" y="7.5" width="17" height="13" rx="2" />

@@ -4,6 +4,7 @@ import { BlobImage } from "@/components/take/blob-image";
 import { ConfirmBox, EmptyBox } from "@/components/take/parts";
 import { ArrowIcon } from "@/components/take/icons";
 import { KindSwitch } from "@/components/take/kind-switch";
+import { LiveWork, RunBar } from "@/components/take/live-work";
 import { Label, PageTitle, Panel } from "@/components/take/shell";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, TextArea } from "@/components/ui/field";
@@ -107,6 +108,7 @@ export function ClipReview({ chosen }: { chosen?: string }) {
               </p>
             ) : null}
           </Panel>
+          <LiveWork exceptClip={clip.id} />
 
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-8">
             <section className="min-w-0">
@@ -158,6 +160,9 @@ export function ClipReview({ chosen }: { chosen?: string }) {
               <ul className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
                 {stacks.map((item) => {
                   const last = item[item.length - 1];
+                  const active = item.find(
+                    (clip) => clip.status === "making" || clip.status === "paused",
+                  );
                   const on = item === stack;
                   return (
                     <li key={keyOf(last)}>
@@ -181,14 +186,24 @@ export function ClipReview({ chosen }: { chosen?: string }) {
                         <span className="block truncate px-2 pt-1.5 text-[13px] font-semibold leading-[18px]">
                           {last.name}
                         </span>
-                        <span className="block px-2 pb-1.5 text-xs leading-4 text-muted">
-                          {last.status === "ready"
-                            ? "Ready"
-                            : last.status === "making"
-                              ? "Making"
-                              : last.status === "error"
-                                ? "Failed"
-                                : STATUS[last.status]}
+                        <span className="block px-2 pb-2">
+                          {active ? (
+                            <RunBar
+                              label={active.status === "paused" ? "Paused" : "Making"}
+                              startedAt={active.startedAt}
+                              frozenMs={active.frozenMs}
+                              paused={active.status === "paused"}
+                              span={70_000}
+                            />
+                          ) : (
+                            <span className="text-xs leading-4 text-muted">
+                              {last.status === "ready"
+                                ? "Ready"
+                                : last.status === "error"
+                                  ? "Failed"
+                                  : STATUS[last.status]}
+                            </span>
+                          )}
                         </span>
                       </button>
                     </li>

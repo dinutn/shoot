@@ -107,7 +107,15 @@ export async function seedSample(): Promise<void> {
     bio: false,
     photo: false,
     light: "reference",
-    lightRatio: "4:1",
+    lightRatio: "1:4",
+    lightPattern: "loop",
+    timeOfDay: "afternoon",
+    naturalLight: "overcast",
+    framing: "reference",
+    shot: "ms",
+    lens: null,
+    aperture: null,
+    sensitivity: null,
     overrides: emptyOverrides(),
     costumes: [],
     references: [1, 2].map((index) => ({
@@ -135,6 +143,10 @@ export async function seedSample(): Promise<void> {
     grokSources: [],
     voices: [],
     defaults: [],
+    sex: "female",
+    origin: "",
+    shapeMode: "detected",
+    chosenShape: "",
   };
   await putPersona(persona);
 }

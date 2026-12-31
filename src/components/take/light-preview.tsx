@@ -1,127 +1,148 @@
 import { useEffect, useState } from "react";
+import { Choice } from "@/components/take/parts";
 import { getBlob } from "@/lib/take/db";
-import { LIGHT_RATIOS, type LightMode, type LightRatio } from "@/lib/take/types";
-
-const MODES: { id: LightMode; label: string }[] = [
-  { id: "reference", label: "Reference" },
-  { id: "studio", label: "Studio" },
-  { id: "ambient", label: "Ambient" },
-  { id: "natural-soft", label: "Soft" },
-  { id: "natural-hard", label: "Hard" },
-];
+import {
+  LIGHT_PATTERNS,
+  LIGHT_RATIOS,
+  TIMES_OF_DAY,
+  type LightMode,
+  type LightPattern,
+  type LightRatio,
+  type NaturalLight,
+  type TimeOfDay,
+} from "@/lib/take/types";
 
 export function LightPreview({
   blobId,
   light,
   ratio,
-  onPick,
+  pattern,
+  time,
+  naturalLight,
+  onLight,
   onRatio,
+  onPattern,
+  onTime,
+  onNatural,
 }: {
   blobId: string | null;
   light: LightMode;
   ratio: LightRatio;
-  onPick: (light: LightMode) => void;
+  pattern: LightPattern;
+  time: TimeOfDay;
+  naturalLight: NaturalLight;
+  onLight: (light: LightMode) => void;
   onRatio: (ratio: LightRatio) => void;
+  onPattern: (pattern: LightPattern) => void;
+  onTime: (time: TimeOfDay) => void;
+  onNatural: (naturalLight: NaturalLight) => void;
 }) {
-  const [frames, setFrames] = useState<Partial<Record<LightMode, string>>>({});
-  const [ratios, setRatios] = useState<Partial<Record<LightRatio, string>>>({});
+  const [preview, setPreview] = useState("");
 
   useEffect(() => {
-    if (!blobId) {
-      setFrames({});
-      setRatios({});
+    if (!blobId || light === "reference") {
+      setPreview("");
       return;
     }
     let cancel = false;
     void getBlob(blobId).then(async (blob) => {
       if (!blob || cancel) return;
-      const graded = await gradeSet(blob);
-      if (!cancel) {
-        setFrames(graded.modes);
-        setRatios(graded.ratios);
-      }
+      const graded = await gradeOne(blob, light, ratio, pattern, time, naturalLight);
+      if (!cancel) setPreview(graded);
     });
     return () => {
       cancel = true;
     };
-  }, [blobId]);
-
-  if (!blobId) {
-    return (
-      <p className="mt-3 text-sm text-muted">
-        Add a reference to preview the light on this device.
-      </p>
-    );
-  }
-
-  const studioSrc = ratios[ratio] ?? frames.studio;
+  }, [blobId, light, ratio, pattern, time, naturalLight]);
 
   return (
-    <div className="mt-3">
-      <p className="mb-2 text-xs leading-relaxed text-faint">
-        Quick preview on the reference. It is graded here, not a shoot.
-      </p>
-      <div className="grid grid-cols-3 gap-2">
-        {MODES.map((mode) => {
-          const src = mode.id === "studio" ? studioSrc : frames[mode.id];
-          const on = light === mode.id;
-          return (
-            <button
-              key={mode.id}
-              type="button"
-              aria-pressed={on}
-              onClick={() => onPick(mode.id)}
-              className={`overflow-hidden rounded-md border text-left ${on ? "border-ink" : "border-line"}`}
-            >
-              {src ? (
-                <img src={src} alt="" className="aspect-[3/4] w-full object-cover" />
-              ) : (
-                <div className="aspect-[3/4] w-full bg-paper-2" />
-              )}
-              <span className={`block px-1.5 py-1 text-xs ${on ? "font-medium" : "text-muted"}`}>
-                {mode.label}
-              </span>
-            </button>
-          );
-        })}
+    <div className="grid gap-5">
+      <div>
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              ["reference", "Reference"],
+              ["studio", "Studio"],
+              ["natural", "Natural"],
+            ] as const
+          ).map(([id, label]) => (
+            <Choice key={id} on={light === id} onClick={() => onLight(id)}>
+              {label}
+            </Choice>
+          ))}
+        </div>
+        <p className="mt-2 text-[13px] leading-[18px] text-muted">
+          {light === "studio"
+            ? "A softbox. 1:1 is even. 1:8 leaves the shadow side deep. The name is where the box sits."
+            : light === "natural"
+              ? "Daylight. Pick the hour, then hard sun or cloud."
+              : "The light stays the light in the reference."}
+        </p>
       </div>
-      <p className="mb-2 mt-4 text-xs leading-relaxed text-faint">
-        Lighting ratios, key to fill. 1:1 is flat. 8:1 leaves the shadow side deep. Tap one to shoot
-        studio light at that contrast.
-      </p>
-      <div className="grid grid-cols-4 gap-2">
-        {LIGHT_RATIOS.map((item) => {
-          const on = light === "studio" && ratio === item.id;
-          const src = ratios[item.id];
-          return (
-            <button
-              key={item.id}
-              type="button"
-              aria-pressed={on}
-              onClick={() => onRatio(item.id)}
-              className={`overflow-hidden rounded-md border text-left ${on ? "border-ink" : "border-line"}`}
-            >
-              {src ? (
-                <img src={src} alt="" className="aspect-[3/4] w-full object-cover" />
-              ) : (
-                <div className="aspect-[3/4] w-full bg-paper-2" />
-              )}
-              <span className={`block px-1 py-1 text-xs ${on ? "font-medium" : "text-muted"}`}>
-                {item.label}
-                <span className="block text-[10px]">{item.note}</span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      {light === "studio" ? (
+        <>
+          <div>
+            <p className="text-sm font-medium">Softbox ratio</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {LIGHT_RATIOS.map((item) => (
+                <Choice key={item.id} on={ratio === item.id} onClick={() => onRatio(item.id)}>
+                  {item.label}
+                </Choice>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="text-sm font-medium">Pattern</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {LIGHT_PATTERNS.map((item) => (
+                <Choice key={item.id} on={pattern === item.id} onClick={() => onPattern(item.id)}>
+                  {item.label}
+                </Choice>
+              ))}
+            </div>
+          </div>
+        </>
+      ) : null}
+      {light === "natural" ? (
+        <>
+          <div>
+            <p className="text-sm font-medium">Time of day</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {TIMES_OF_DAY.map((item) => (
+                <Choice key={item.id} on={time === item.id} onClick={() => onTime(item.id)}>
+                  {item.label}
+                </Choice>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="text-sm font-medium">Sun</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Choice on={naturalLight === "hard"} onClick={() => onNatural("hard")}>
+                Hard
+              </Choice>
+              <Choice on={naturalLight === "overcast"} onClick={() => onNatural("overcast")}>
+                Overcast
+              </Choice>
+            </div>
+          </div>
+        </>
+      ) : null}
+      {preview ? (
+        <img src={preview} alt="" className="aspect-[3/4] w-full max-w-48 rounded-md object-cover" />
+      ) : null}
     </div>
   );
 }
 
-async function gradeSet(blob: Blob): Promise<{
-  modes: Partial<Record<LightMode, string>>;
-  ratios: Partial<Record<LightRatio, string>>;
-}> {
+async function gradeOne(
+  blob: Blob,
+  light: LightMode,
+  ratio: LightRatio,
+  pattern: LightPattern,
+  time: TimeOfDay,
+  naturalLight: NaturalLight,
+): Promise<string> {
   const bitmap = await createImageBitmap(blob);
   try {
     const edge = 220;
@@ -132,73 +153,79 @@ async function gradeSet(blob: Blob): Promise<{
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    const modes: Partial<Record<LightMode, string>> = {};
-    const ratios: Partial<Record<LightRatio, string>> = {};
-    if (!context) return { modes, ratios };
+    if (!context) return "";
     context.drawImage(bitmap, 0, 0, width, height);
-    const base = context.getImageData(0, 0, width, height);
-    const paint = (mode: LightMode, ratio: LightRatio) => {
-      const image = new ImageData(new Uint8ClampedArray(base.data), width, height);
-      if (mode !== "reference") {
-        const data = image.data;
-        for (let y = 0; y < height; y += 1) {
-          for (let x = 0; x < width; x += 1) {
-            const lit = lightAt(mode, x / width, y / height, ratio);
-            const index = (y * width + x) * 4;
-            for (let channel = 0; channel < 3; channel += 1) {
-              let value = data[index + channel] ?? 0;
-              value = value + (128 - value) * lit.flatten;
-              value = value * lit.gain + lit.lift + (lit.tint[channel] ?? 0);
-              data[index + channel] = value < 0 ? 0 : value > 255 ? 255 : value;
-            }
-          }
+    const image = context.getImageData(0, 0, width, height);
+    const data = image.data;
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const lit = shade(light, x / width, y / height, ratio, pattern, time, naturalLight);
+        const index = (y * width + x) * 4;
+        for (let channel = 0; channel < 3; channel += 1) {
+          let value = data[index + channel] ?? 0;
+          value = value + (128 - value) * lit.flatten;
+          value = value * lit.gain + lit.lift + (lit.tint[channel] ?? 0);
+          data[index + channel] = value < 0 ? 0 : value > 255 ? 255 : value;
         }
       }
-      context.putImageData(image, 0, 0);
-      return canvas.toDataURL("image/jpeg", 0.68);
-    };
-    for (const mode of MODES) {
-      if (mode.id === "studio") continue;
-      modes[mode.id] = paint(mode.id, "4:1");
     }
-    for (const item of LIGHT_RATIOS) {
-      ratios[item.id] = paint("studio", item.id);
-    }
-    modes.studio = ratios["4:1"];
-    return { modes, ratios };
+    context.putImageData(image, 0, 0);
+    return canvas.toDataURL("image/jpeg", 0.68);
   } finally {
     bitmap.close();
   }
 }
 
-function lightAt(
-  mode: LightMode,
+function shade(
+  light: LightMode,
   x: number,
   y: number,
   ratio: LightRatio,
+  pattern: LightPattern,
+  time: TimeOfDay,
+  naturalLight: NaturalLight,
 ): { gain: number; lift: number; flatten: number; tint: number[] } {
-  if (mode === "studio") {
-    const fillWeight =
-      ratio === "1:1" ? 0.5 : ratio === "2:1" ? 0.26 : ratio === "4:1" ? 0.13 : 0.04;
-    const keyWeight = ratio === "8:1" ? 0.7 : 0.48;
-    const key = Math.exp(-(((x - 0.22) ** 2 + (y - 0.16) ** 2) / 0.16));
-    const fill = Math.exp(-(((x - 0.84) ** 2 + (y - 0.62) ** 2) / 0.42));
-    const rim = Math.min(1, Math.abs(x - 0.5) * 1.5) * (ratio === "1:1" ? 0.04 : 0.16);
-    const base = ratio === "8:1" ? 0.48 : ratio === "4:1" ? 0.68 : ratio === "2:1" ? 0.8 : 0.92;
+  if (light === "studio") {
+    const fill = ratio === "1:1" ? 0.82 : ratio === "1:2" ? 0.5 : ratio === "1:4" ? 0.28 : 0.1;
+    const key =
+      pattern === "butterfly"
+        ? { x: 0.5, y: 0.02, spread: 0.2 }
+        : pattern === "rembrandt"
+          ? { x: 0.16, y: 0.14, spread: 0.12 }
+          : pattern === "split"
+            ? { x: 0, y: 0.45, spread: 0.07 }
+            : pattern === "front"
+              ? { x: 0.5, y: 0.38, spread: 0.32 }
+              : { x: 0.28, y: 0.18, spread: 0.15 };
+    const hit = Math.exp(-(((x - key.x) ** 2 + (y - key.y) ** 2) / key.spread));
     return {
-      gain: base + key * keyWeight + fill * fillWeight + rim,
-      lift: ratio === "1:1" ? 16 : ratio === "8:1" ? 0 : 8,
-      flatten: ratio === "1:1" ? 0.22 : 0.04,
+      gain: 0.55 + hit * (pattern === "front" ? 0.35 : 0.7) + (1 - hit) * fill * 0.45,
+      lift: ratio === "1:1" ? 14 : ratio === "1:8" ? 0 : 6,
+      flatten: pattern === "front" || ratio === "1:1" ? 0.2 : 0.04,
       tint: [8, 3, -4],
     };
   }
-  if (mode === "ambient") {
-    return { gain: 0.9 + (1 - y) * 0.08, lift: 16, flatten: 0.34, tint: [-4, 0, 6] };
-  }
-  if (mode === "natural-hard") {
-    const hit = x + y * 0.15 < 0.5 ? 1 : Math.max(0, 1 - (x - 0.42) * 3.4);
-    return { gain: 0.42 + hit * 0.95, lift: 0, flatten: 0, tint: [6, 2, -6] };
-  }
-  const soft = 1 - Math.min(1, Math.max(0, x * 0.75 + y * 0.2));
-  return { gain: 0.78 + soft * 0.42, lift: 8, flatten: 0.06, tint: [5, 2, -2] };
+  const hour =
+    time === "dawn"
+      ? { x: 0.12, y: 0.78, tint: [16, 6, 14], gain: 0.72 }
+      : time === "morning"
+        ? { x: 0.1, y: 0.32, tint: [10, 4, -2], gain: 1 }
+        : time === "noon"
+          ? { x: 0.5, y: 0, tint: [2, 2, -4], gain: 1.12 }
+          : time === "golden"
+            ? { x: 0.88, y: 0.74, tint: [26, 8, -14], gain: 1.04 }
+            : time === "dusk"
+              ? { x: 0.18, y: 0.82, tint: [-10, -2, 18], gain: 0.58 }
+              : time === "night"
+                ? { x: 0.72, y: 0.5, tint: [6, 0, -8], gain: 0.38 }
+                : { x: 0.86, y: 0.42, tint: [14, 5, -6], gain: 1.02 };
+  const hard = naturalLight === "hard";
+  const spread = hard ? 0.08 : 0.4;
+  const hit = Math.exp(-(((x - hour.x) ** 2 + (y - hour.y) ** 2) / spread));
+  return {
+    gain: hour.gain * (hard ? 0.45 + hit * 0.9 : 0.82 + hit * 0.18),
+    lift: hard ? 0 : 12,
+    flatten: hard ? 0 : 0.28,
+    tint: hour.tint,
+  };
 }

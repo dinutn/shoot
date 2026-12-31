@@ -11,6 +11,7 @@ import {
   ModelsIcon,
   PostIcon,
   ShootIcon,
+  ShotsIcon,
 } from "@/components/take/icons";
 import { currentShootId, readStep, useCurrentShoot, useKind, type Step } from "@/lib/take/current";
 import { latestReadyClip } from "@/lib/take/library";
@@ -26,6 +27,7 @@ const TABS = [
   { id: "desk", label: "Desk", icon: DeskIcon },
   { id: "models", label: "Models", icon: ModelsIcon },
   { id: "shoot", label: "Shoot", icon: ShootIcon },
+  { id: "shots", label: "Shots", icon: ShotsIcon },
   { id: "edit", label: "Edit", icon: EditIcon },
   { id: "post", label: "Post", icon: PostIcon },
   { id: "gallery", label: "Gallery", icon: GalleryIcon },
@@ -42,6 +44,7 @@ function useActiveTab(): TabId {
       if (path.startsWith("/posts/"))
         return readStep((state.location.search as { step?: unknown }).step) ?? "shoot";
       if (path.startsWith("/video") || path.startsWith("/shoot")) return "shoot";
+      if (path.startsWith("/shots")) return "shots";
       if (path.startsWith("/edit") || path.startsWith("/clips")) return "edit";
       if (path === "/post" || path === "/compose") return "post";
       return "desk";
@@ -67,6 +70,7 @@ function TabLink({
   if (id === "desk") return <Link to="/" {...shared} />;
   if (id === "models") return <Link to="/people" {...shared} />;
   if (id === "gallery") return <Link to="/gallery" {...shared} />;
+  if (id === "shots") return <Link to="/shots" {...shared} />;
   if (kind === "clip" && id === "shoot") return <Link to="/video" {...shared} />;
   if (kind === "clip" && id === "edit" && loadClips().length)
     return <Link to="/clips" {...shared} />;
@@ -147,7 +151,7 @@ export function Shell({ children }: { children: ReactNode }) {
           className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-card pb-[env(safe-area-inset-bottom)] md:hidden"
           aria-label="Main"
         >
-          <div className="mx-auto grid h-[72px] max-w-xl grid-cols-6 px-1">
+          <div className="mx-auto grid h-[72px] max-w-xl grid-cols-7 px-0.5">
             {TABS.map((tab) => {
               const on = active === tab.id;
               const Icon = tab.icon;
@@ -157,7 +161,7 @@ export function Shell({ children }: { children: ReactNode }) {
                   id={tab.id}
                   current={on}
                   className={cn(
-                    "relative flex flex-col items-center gap-1 pt-2.5 text-xs",
+                    "relative flex flex-col items-center gap-1 pt-2.5 text-[10px] leading-3",
                     on ? "font-bold text-ink" : "font-medium text-muted hover:text-ink",
                   )}
                 >
@@ -226,7 +230,7 @@ export function BackLink({
   to,
   label,
 }: {
-  to: "/" | "/people" | "/posts" | "/video";
+  to: "/" | "/people" | "/posts" | "/video" | "/shots";
   label: string;
 }) {
   return (

@@ -31,10 +31,49 @@ export type BodyForm = {
   hip: number;
   glute: number;
   thigh: number;
+  /** Silhouette of the bust, such as round or teardrop. Empty until it is set. */
+  bustShape: string;
+  /** Clothing cup that matches the volume. Empty until it is set. */
+  cup: string;
+  /** Clothed glute silhouette. The choices depend on whether the model is male or female. */
+  gluteShape: string;
   sideMeasured: boolean;
   /** Sizes no photo showed clearly, so they are a judgement and not a reading. */
   estimated: string[];
 };
+
+export const BUST_SHAPES = ["round", "teardrop", "bell", "east-west", "slender", "asymmetric"] as const;
+export const CUP_SIZES = ["AA", "A", "B", "C", "D", "DD", "E", "F", "G", "H"] as const;
+export const FEMALE_GLUTE_SHAPES = ["round", "heart", "square", "inverted"] as const;
+export const MALE_GLUTE_SHAPES = ["flat", "square", "round", "athletic"] as const;
+export type ModelSex = "female" | "male";
+export type ModelOrigin = "ai" | "real";
+export type ShapeMode = "detected" | "chosen" | "custom";
+
+export function modelSex(value: unknown): ModelSex {
+  return value === "male" ? "male" : "female";
+}
+
+export function gluteShapes(sex: ModelSex): readonly string[] {
+  return sex === "male" ? MALE_GLUTE_SHAPES : FEMALE_GLUTE_SHAPES;
+}
+
+function listed(value: unknown, options: readonly string[]): string {
+  if (typeof value !== "string") return "";
+  const text = value
+    .trim()
+    .toLowerCase()
+    .replace(/cup/g, "")
+    .replace(/[\s_]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .replace("tear-drop", "teardrop")
+    .replace("peardrop", "teardrop")
+    .replace("pear-drop", "teardrop")
+    .replace("pear", "teardrop")
+    .replace("eastwest", "east-west");
+  return options.find((item) => item.toLowerCase() === text) ?? "";
+}
 
 function ratio(value: unknown, min: number, max: number): number | null {
   const number = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
@@ -52,7 +91,7 @@ function firstRatio(raw: Record<string, unknown>, keys: string[], min: number, m
 
 export const BODY_SIZES = [
   { id: "upperArm", label: "Upper arm" },
-  { id: "chest", label: "Chest" },
+  { id: "chest", label: "Bust" },
   { id: "waist", label: "Waist" },
   { id: "hip", label: "Hip" },
   { id: "glute", label: "Glute" },
@@ -76,6 +115,9 @@ export function readBodyForm(value: unknown): BodyForm | null {
     hip,
     glute,
     thigh,
+    bustShape: listed(raw.bustShape, BUST_SHAPES),
+    cup: listed(raw.cup, CUP_SIZES),
+    gluteShape: listed(raw.gluteShape, [...FEMALE_GLUTE_SHAPES, ...MALE_GLUTE_SHAPES]),
     sideMeasured: raw.sideMeasured === true,
     estimated: Array.isArray(raw.estimated)
       ? BODY_SIZES.map((size) => size.id).filter((id) => (raw.estimated as unknown[]).includes(id))
@@ -83,15 +125,404 @@ export function readBodyForm(value: unknown): BodyForm | null {
   };
 }
 
-export function bodySizeLine(form: BodyForm | null | undefined): string {
+/** A new photo reading must not replace a bust shape, cup, or glute shape already set. */
+export function mergeBodyForm(previous: BodyForm | null | undefined, next: BodyForm | null): BodyForm | null {
+  if (!next) return previous ?? null;
+  if (!previous) return next;
+  return {
+    ...next,
+    bustShape: previous.bustShape || next.bustShape,
+    cup: previous.cup || next.cup,
+    gluteShape: previous.gluteShape || next.gluteShape,
+  };
+}
+
+/** US fitting: inches the full bust is larger than the underbust. One cup is one inch, except AA. */
+const CUP_INCHES: Record<string, number> = {
+  AA: 0.5,
+  A: 1,
+  B: 2,
+  C: 3,
+  D: 4,
+  DD: 5,
+  E: 6,
+  F: 7,
+  G: 8,
+  H: 9,
+};
+
+const CUP_ORDER = ["AA", "A", "B", "C", "D", "DD", "E", "F", "G", "H"] as const;
+
+/** The name shown for a bust shape. Pear is stored as teardrop. */
+export function bustShapeLabel(shape: string): string {
+  return shape === "teardrop" ? "pear" : shape;
+}
+
+/** Inches the full bust measures over the underbust, for this cup. */
+export function cupInches(cup: string): number | null {
+  return CUP_INCHES[cup.trim().toUpperCase()] ?? null;
+}
+
+/** The three bust measures, for the screen and for gallery. */
+export function bustMeasureLine(form: { chest: number; bustShape: string; cup: string }): string {
+  const model = bustSolve(form.chest, form.bustShape, form.cup);
+  if (!model) return "";
+  return `${model.shape}, cup ${model.cup}. W=${fixed(model.width)} C=${fixed(model.inches)} P=${fixed(model.forward)} A=${fixed(model.apex)} Ru=${fixed(model.ru)} Rl=${fixed(model.rl)} S=${fixed(model.side)}`;
+}
+
+const BUST_GEOMETRY: Record<string, { name: string; apex: number; gap: number; upper: number; depth: number; ru: number; rl: number }> = {
+  round: { name: "round", apex: 0.5, gap: 0.46, upper: 0.5, depth: 1, ru: 0.5, rl: 0.5 },
+  teardrop: { name: "pear", apex: 0.72, gap: 0.44, upper: 0.32, depth: 1, ru: 0.72, rl: 0.28 },
+  bell: { name: "bell", apex: 0.82, gap: 0.58, upper: 0.28, depth: 1, ru: 0.78, rl: 0.18 },
+  "east-west": { name: "east-west", apex: 0.48, gap: 0.72, upper: 0.5, depth: 0.62, ru: 0.48, rl: 0.48 },
+  slender: { name: "slender", apex: 0.55, gap: 0.36, upper: 0.5, depth: 0.62, ru: 0.4, rl: 0.4 },
+  asymmetric: { name: "asymmetric", apex: 0.5, gap: 0.46, upper: 0.5, depth: 1, ru: 0.5, rl: 0.5 },
+};
+
+/** Side-view depth for the body diagram. Same numbers the prompt uses. */
+export type BustModel = {
+  shape: string;
+  cup: string;
+  /** Front width, in head-widths. */
+  width: number;
+  /** Inches the full bust is over the underbust. */
+  inches: number;
+  /** How far the fullest point projects, in head-widths. */
+  forward: number;
+  /** 0 is the top of the breast, 1 is the bottom. */
+  apex: number;
+  /** Distance between the two fullest points, as a fraction of the width. */
+  gap: number;
+  /** Share of the volume above the apex. */
+  upper: number;
+  lower: number;
+  depth: number;
+  /** Radius of the curve above the fullest line. */
+  ru: number;
+  /** Radius of the curve below the fullest line. */
+  rl: number;
+  smallerCup: string;
+  smallerInches: number | null;
+  largerCup: string;
+  largerInches: number | null;
+  /** Extra projection on her own left side, in head-widths. Zero unless asymmetric. */
+  side: number;
+};
+
+/** One calculation for a shape and a cup. The diagram, the prompt, and the screen all use this. */
+export function bustSolve(chest: number, shape?: string, cup?: string): BustModel | null {
+  const geo = BUST_GEOMETRY[shape?.trim().toLowerCase() ?? ""];
+  const size = cup?.trim().toUpperCase() ?? "";
+  const inches = cupInches(size);
+  if (!geo || inches == null || !Number.isFinite(chest)) return null;
+  const index = CUP_ORDER.indexOf(size as (typeof CUP_ORDER)[number]);
+  const smallerCup = index > 0 ? CUP_ORDER[index - 1] : "";
+  const largerCup = index >= 0 && index < CUP_ORDER.length - 1 ? CUP_ORDER[index + 1] : "";
+  return {
+    shape: geo.name,
+    cup: size,
+    width: Math.round(chest * 100) / 100,
+    inches,
+    forward: Math.round(inches * 0.28 * geo.depth * 100) / 100,
+    apex: geo.apex,
+    gap: geo.gap,
+    upper: geo.upper,
+    lower: Math.round((1 - geo.upper) * 100) / 100,
+    depth: geo.depth,
+    ru: geo.ru,
+    rl: geo.rl,
+    smallerCup,
+    smallerInches: smallerCup ? cupInches(smallerCup) : null,
+    largerCup,
+    largerInches: largerCup ? cupInches(largerCup) : null,
+    side: geo.name === "asymmetric" ? Math.round(0.28 * geo.depth * 100) / 100 : 0,
+  };
+}
+
+export function bustForward(shape: string, cup: string): number | null {
+  return bustSolve(1, shape, cup)?.forward ?? null;
+}
+
+function fixed(value: number): string {
+  return value.toFixed(2);
+}
+
+/** The bust as one equation. The same shape and cup always print the same line. */
+export function bustMath(chest: number, shape?: string, cup?: string): string {
+  const model = bustSolve(chest, shape, cup);
+  if (!model) return "";
+  return `Bust equation. W is width in head-widths. C is inches over the band. P is projection in head-widths, and P = C × 0.28 × D. The curve is max(0, 1 - ((t - A) / R)^2). t is 0 at the top and 1 at the hem. R is Ru above A and Rl below A. Asymmetry is a second copy of that curve, on her body, not on the camera. Her own left side, the side of her left arm, is zL(t) = (P + S) × curve. Her own right side is zR(t) = P × curve. S = 0 means the sides match. S = 0.28 means her left projects one inch, one cup, more than her right. That side of her body stays larger in every photograph, including when she turns or the camera moves. Do not swap the sides, do not follow the viewer's left, and do not even them. W=${fixed(model.width)} C=${fixed(model.inches)} P=${fixed(model.forward)} D=${fixed(model.depth)} A=${fixed(model.apex)} Ru=${fixed(model.ru)} Rl=${fixed(model.rl)} G=${fixed(model.gap)} S=${fixed(model.side)} Use both curves exactly. The costume covers the chest.`;
+}
+
+const SHAPE_LOOK: Record<string, string> = {
+  round:
+    "The fullest line of the clothed bust sits halfway down. The curve above that line equals the curve below it. The two fullest points sit a moderate distance apart.",
+  pear: "The fullest line sits low, about three quarters of the way down. The top of the bust is smaller and the bottom is fuller.",
+  bell: "The fullest line sits near the underbust band. Most of the volume is at the bottom. The top is narrow and the bottom is wide.",
+  "east-west":
+    "The two fullest points sit far apart, toward the sides of the chest. The front is wide and the projection is shallow.",
+  slender: "The bust is narrow. The two fullest points sit close together. The projection is shallow.",
+  asymmetric:
+    "The shape is round, but her own left side projects further than her own right side. The left side of her body stays larger when she turns.",
+};
+
+/** What the equation looks like in a clothed photograph. The same numbers always print the same words. */
+export function bustLook(chest: number, shape?: string, cup?: string): string {
+  const model = bustSolve(chest, shape, cup);
+  if (!model) return "";
+  const smaller = model.smallerCup
+    ? bustSolve(chest, shape, model.smallerCup)
+    : null;
+  const larger = model.largerCup ? bustSolve(chest, shape, model.largerCup) : null;
+  const beside = [
+    smaller
+      ? `This is one cup larger than ${smaller.cup}. Cup ${smaller.cup} is only ${smaller.inches.toFixed(2)} inches over the band and projects ${smaller.forward.toFixed(2)}. Do not draw cup ${smaller.cup}.`
+      : "",
+    larger
+      ? `This is one cup smaller than ${larger.cup}. Cup ${larger.cup} is ${larger.inches.toFixed(2)} inches over the band and projects ${larger.forward.toFixed(2)}. Do not draw cup ${larger.cup}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const apart = model.gap * model.width;
+  const down = Math.round(model.apex * 100);
+  const roundForward = Math.round(model.inches * 0.28 * 100) / 100;
+  const flatter =
+    model.forward + 0.05 < roundForward
+      ? `A round cup ${model.cup} would project ${roundForward.toFixed(2)}. This projects ${model.forward.toFixed(2)}. Draw ${model.forward.toFixed(2)}, not ${roundForward.toFixed(2)}.`
+      : "";
+  const which =
+    model.shape === "round"
+      ? "This is the round shape."
+      : `This is not a round bust. Do not draw a round bust.`;
+  const side =
+    model.side > 0
+      ? `Her own left side projects ${(model.forward + model.side).toFixed(2)} head-widths. Her own right side projects ${model.forward.toFixed(2)}. The left side is visibly larger.`
+      : "The two sides match in size.";
+  return `${which} Replace the bust. Shape ${model.shape}, cup ${model.cup}. ${SHAPE_LOOK[model.shape] ?? ""} Projection ${model.forward.toFixed(2)} head-widths from the ribcage. The fullest line is ${down}% of the way from the collarbone down to the underbust band. The two fullest points are ${apart.toFixed(2)} head-widths apart. Upper volume ${model.upper.toFixed(2)}, lower volume ${model.lower.toFixed(2)}. ${side} ${flatter} ${beside} Values, use these exactly. W=${fixed(model.width)} C=${fixed(model.inches)} P=${fixed(model.forward)} D=${fixed(model.depth)} A=${fixed(model.apex)} Ru=${fixed(model.ru)} Rl=${fixed(model.rl)} G=${fixed(model.gap)} U=${fixed(model.upper)} L=${fixed(model.lower)} S=${fixed(model.side)}. Curve z(t) = P × max(0, 1 - ((t - A) / R)^2). t is 0 at the top and 1 at the band. R is Ru above A and Rl below A. Her left side is zL(t) = (P + S) × curve. Her right side is zR(t) = P × curve. The costume stays on. Do not copy the bust from the reference, the costume, or any other picture.`.replace(
+    /\s+/g,
+    " ",
+  );
+}
+
+const GLUTE_GEOMETRY: Record<string, { lift: number; width: number }> = {
+  round: { lift: 0.5, width: 1 },
+  heart: { lift: 0.62, width: 0.92 },
+  square: { lift: 0.4, width: 1.08 },
+  inverted: { lift: 0.7, width: 0.84 },
+  flat: { lift: 0.15, width: 1 },
+  athletic: { lift: 0.35, width: 0.95 },
+};
+
+export type GluteModel = {
+  shape: string;
+  depth: number;
+  /** 0 is the bottom, 1 is the waist. */
+  lift: number;
+  /** Width relative to a round glute. 1 is round. */
+  width: number;
+};
+
+/** One calculation for a glute size and shape. */
+export function gluteSolve(depth: number, shape?: string): GluteModel | null {
+  const geo = GLUTE_GEOMETRY[shape?.trim().toLowerCase() ?? ""];
+  if (!geo || !Number.isFinite(depth)) return null;
+  return {
+    shape: shape?.trim().toLowerCase() ?? "",
+    depth: Math.round(depth * 100) / 100,
+    lift: geo.lift,
+    width: geo.width,
+  };
+}
+
+/** The glute as one equation. The same size and shape always print the same line. */
+export function gluteMath(depth: number, shape?: string): string {
+  const model = gluteSolve(depth, shape);
+  if (!model) return "";
+  return `Glute equation. Gd is depth in head-widths. Shape y(t) = Gd × Gw × max(0, 1 - ((t - Gl) / 0.50)^2). t is 0 at the bottom and 1 at the waist. Gl is the fullest point. Gw is the width against a round glute, and 1 is round. Gd=${fixed(model.depth)} Gl=${fixed(model.lift)} Gw=${fixed(model.width)} Use this curve exactly.`;
+}
+
+/** Width, cup, and shape stated the same way on every shoot. */
+export function bustSpec(chest: number, shape?: string, cup?: string): string {
+  return bustMath(chest, shape, cup);
+}
+
+/** The clothed bust in words, from the equation. No measurement card. */
+export function bustPrompt(chest: number, shape?: string, cup?: string): string {
+  const look = bustLook(chest, shape, cup);
+  return look ? `No bust picture is attached. ${look}` : "";
+}
+
+function gluteLine(form: BodyForm): string {
+  return gluteMath(form.glute, form.gluteShape) || `Glute ${form.glute} head-widths deep. Keep that size.`;
+}
+
+export function bodySizeLine(form: BodyForm | null | undefined, sex: ModelSex = "female"): string {
   if (!form) return "";
-  return `Persona body sizes measured from the body photographs, in head widths. Use these exact sizes. Do not slim or enlarge them: upper arm ${form.upperArm}, chest ${form.chest}, waist ${form.waist}, hip ${form.hip}, glute ${form.glute}, thighs ${form.thigh}.${
-    form.estimated.length
-      ? ` These sizes are estimates, so follow the body photographs where they show more: ${BODY_SIZES.filter((size) => form.estimated.includes(size.id))
-          .map((size) => size.label.toLowerCase())
-          .join(", ")}.`
-      : ""
+  const chest =
+    sex === "male"
+      ? `This person is a man. Chest ${form.chest} head-widths across. Do not add a bust, a cup, or breast volume. Keep that chest width.`
+      : bustSpec(form.chest, form.bustShape, form.cup) ||
+        `Bust ${form.chest} head-widths across at the fullest part${form.bustShape ? `, ${form.bustShape} in shape` : ""}${form.cup ? `, cup ${form.cup}` : ""}. Keep that size, that shape, and that cup.`;
+  const estimated = BODY_SIZES.filter((size) => form.estimated.includes(size.id) && size.id !== "chest")
+    .map((size) => size.label.toLowerCase())
+    .join(", ");
+  return `Body sizes in head-widths. Keep the arm, waist, hip, and thigh as written. The bust comes only from the bust values below, not from a photograph. ${chest} ${gluteLine(form)} Upper arm ${form.upperArm}, waist ${form.waist}, hip ${form.hip}, thighs ${form.thigh}.${
+    estimated ? ` These sizes are estimates: ${estimated}.` : ""
   }`;
+}
+
+/** The chest or bust, stated on its own so a long prompt cannot drop it. */
+export function bustLock(
+  name: string,
+  form: BodyForm | null | undefined,
+  bodyType?: string,
+  sex: ModelSex = "female",
+): string {
+  if (!form) return "";
+  const who = name.trim() || "This person";
+  const type = bodyType?.trim() ? `${who} is ${bodyType.trim()}. ` : "";
+  if (sex === "male") {
+    return `${type}${who} is a man. Chest ${form.chest} head-widths across. Do not add a bust, a cup, or breast volume. ${gluteLine(form)} Do not take the chest or the glute from a reference, a costume, or anyone else.`;
+  }
+  const spec = bustSpec(form.chest, form.bustShape, form.cup);
+  return `${spec || `${who}'s bust is ${form.chest} head-widths across.`} ${gluteLine(form)} Do not take the bust or the glute from a reference, a costume, or anyone else.`;
+}
+
+/** The measurement written on a picture, so that picture keeps this model's shape. */
+export function bustWithPicture(
+  name: string,
+  chest: number | null | undefined,
+  shape?: string,
+  cup?: string,
+  sex: ModelSex = "female",
+  glute?: number | null,
+  gluteShape?: string,
+  words = false,
+): string {
+  if (typeof chest !== "number" || !Number.isFinite(chest)) return "";
+  const who = name.trim() || "This person";
+  const seat =
+    typeof glute === "number" && Number.isFinite(glute)
+      ? ` ${gluteMath(glute, gluteShape) || `Glute ${glute} head-widths deep. Keep that size.`}`
+      : "";
+  if (sex === "male") {
+    return `${who} is a man. Chest ${chest} head-widths across. Do not add a bust or breast volume.${seat} Do not slim the chest, enlarge it, or change its width.`;
+  }
+  const spec = words ? bustPrompt(chest, shape, cup) : bustSpec(chest, shape, cup);
+  const kind = [shape?.trim(), cup?.trim() ? `cup ${cup.trim()}` : ""].filter(Boolean).join(", ");
+  return `${spec || `${who}'s bust is ${chest} head-widths across${kind ? `, ${kind}` : ""}. Keep this size, this shape, and this cup.`}${seat} Do not take the bust from a reference, a costume, or another view.`;
+}
+
+/** Why a shoot should wait, or "" when the relevant sizes and shapes are set. */
+export function bustReady(person: {
+  name: string;
+  sex?: ModelSex | null;
+  origin?: string | null;
+  analysis?: { body?: { form?: BodyForm | null } | null } | null;
+}): string {
+  if (person.origin === "real") return "";
+  const form = person.analysis?.body?.form;
+  const who = person.name.trim() || "This model";
+  const sex = modelSex(person.sex);
+  if (!form) return `${who} has no measured body yet. Check the photos before shooting.`;
+  if (sex === "female" && (!form.bustShape || !form.cup))
+    return `${who} needs a bust size, shape, and cup. Open the model, then Body shape, and set them.`;
+  if (!form.gluteShape || !gluteShapes(sex).includes(form.gluteShape))
+    return `${who} needs a glute shape. Open the model, then Body shape, and set one.`;
+  return "";
+}
+
+/** The body a shoot will use, once size, shape, and cup are set. */
+export function bodyCheckLine(person: {
+  name: string;
+  sex?: ModelSex | null;
+  analysis?: { body?: { type?: string; form?: BodyForm | null } | null } | null;
+}): string {
+  const wait = bustReady(person);
+  if (wait) return wait;
+  const form = person.analysis?.body?.form;
+  if (!form) return wait;
+  const type = person.analysis?.body?.type?.trim();
+  const who = person.name.trim() || "This model";
+  const sex = modelSex(person.sex);
+  if (sex === "male") {
+    return `${who} is a man${type ? `, ${type}` : ""}. Chest ${form.chest.toFixed(2)} head-widths. Glute ${form.glute.toFixed(2)} head-widths, ${form.gluteShape}. Waist ${form.waist.toFixed(2)}, hip ${form.hip.toFixed(2)}.`;
+  }
+  return `${who}${type ? ` is ${type}` : ""}. Bust ${form.chest.toFixed(2)} head-widths, ${form.bustShape}, cup ${form.cup}. Glute ${form.glute.toFixed(2)} head-widths, ${form.gluteShape}. Waist ${form.waist.toFixed(2)}, hip ${form.hip.toFixed(2)}.`;
+}
+
+export type DefaultScale = {
+  /** Longest span of the object, divided by the head width in that picture. */
+  length: number | null;
+  /** Widest part of the object, in the same head-widths. */
+  width: number | null;
+  /** Where it rests on the body, such as "mid-chest". */
+  sits: string;
+};
+
+export function readScale(value: unknown): DefaultScale | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Partial<DefaultScale>;
+  const num = (input: unknown, max: number) => {
+    const number = typeof input === "number" ? input : Number(input);
+    if (!Number.isFinite(number)) return null;
+    const rounded = Math.round(number * 10) / 10;
+    if (rounded <= 0 || rounded > max) return null;
+    return rounded;
+  };
+  const length = num(raw.length, 8);
+  const width = num(raw.width, 4);
+  const sits = typeof raw.sits === "string" ? raw.sits.trim().slice(0, 80) : "";
+  if (length == null && width == null && !sits) return null;
+  return { length, width, sits };
+}
+
+/** The line printed under a default, and repeated when shooting. */
+export function printDefaultScale(name: string, scale: DefaultScale | null | undefined): string {
+  if (!scale) return "";
+  const bits = [
+    scale.length != null ? `${scale.length} head-widths long` : "",
+    scale.width != null ? `${scale.width} head-widths wide` : "",
+    scale.sits ? `sits ${scale.sits}` : "",
+  ].filter(Boolean);
+  if (!bits.length) return "";
+  return `${name} is ${bits.join(", ")}. Keep this exact size in every photograph.`;
+}
+
+/** How a defaults reference picture is named. The note is the instruction for how to use it. */
+export function defaultItemLine(
+  person: string,
+  item: string,
+  note?: string,
+  scale?: DefaultScale | null,
+): string {
+  const who = person.trim() || "This person";
+  const how = note?.trim();
+  const size = printDefaultScale(item, scale);
+  const use = how
+    ? `${who}'s ${item} only. How to use this ${item}: ${how}. Follow that for the ${item} and for nothing else in the picture.`
+    : `${who}'s ${item} only. Take only the ${item} from this picture.`;
+  return `${use} ${size || `Match the ${item}'s design and its real scale against the body. Do not make it larger or smaller.`} Do not take the dress, clothes, other jewelry, face, body, hair, pose, or background. Those are not part of this default.`.replace(/\s+/g, " ").trim();
+}
+
+/** The defaults instruction, stated on its own so a long prompt cannot drop it. */
+export function defaultScaleLock(
+  person: string,
+  items: { name: string; note?: string; scale?: DefaultScale | null }[],
+): string {
+  if (!items.length) return "";
+  const who = person.trim() || "This person";
+  return items
+    .map((item) => {
+      const how = item.note?.trim();
+      const size = printDefaultScale(item.name, item.scale);
+      const use = how
+        ? `${who}'s ${item.name} only. How to use this ${item.name}: ${how}.`
+        : `${who}'s ${item.name} only. Take only that item from the defaults picture.`;
+      return `${use} ${size} Do not take the dress, clothes, other jewelry, face, body, or background from a defaults picture.`.replace(/\s+/g, " ").trim();
+    })
+    .join(" ");
 }
 
 export type BodyReading = {
@@ -289,6 +720,7 @@ export type PersonaDefault = {
   note: string;
   blobId: string | null;
   enabled: boolean;
+  scale: DefaultScale | null;
 };
 
 export const DEFAULT_SUGGESTIONS = [
@@ -321,6 +753,7 @@ export function normalizeDefaults(value: unknown): PersonaDefault[] {
       note: typeof raw.note === "string" ? raw.note.trim().slice(0, 160) : "",
       blobId: typeof raw.blobId === "string" && raw.blobId ? raw.blobId : null,
       enabled: raw.enabled !== false,
+      scale: readScale(raw.scale),
     });
     if (items.length === 8) break;
   }
@@ -339,6 +772,13 @@ export type Persona = {
   grokSources: GrokSource[];
   voices: PersonaVoice[];
   defaults: PersonaDefault[];
+  /** Female keeps bust shape and cup. Male uses chest width and a male glute shape. */
+  sex: ModelSex;
+  /** AI models can choose a shape. Real people are read from the photos. Empty until asked. */
+  origin: ModelOrigin | "";
+  /** Detected from the photos, chosen by the user, or custom after a manual change. */
+  shapeMode: ShapeMode;
+  chosenShape: string;
 };
 
 export type ReferenceImage = {
@@ -358,6 +798,39 @@ export type FaceMatch = {
 };
 
 export type FrameStatus = "taking" | "ready" | "error";
+
+export type FrameRefs = { sent: string[]; held: string[] };
+
+export function readFrameRefs(value: unknown): FrameRefs | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as { sent?: unknown; held?: unknown };
+  const list = (items: unknown) =>
+    Array.isArray(items)
+      ? items
+          .filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
+          .map((item) => item.trim().slice(0, 80))
+          .slice(0, 16)
+      : [];
+  const sent = list(record.sent);
+  const held = list(record.held);
+  if (!sent.length && !held.length) return undefined;
+  return { sent, held };
+}
+
+export type FrameMetaLine = { label: string; value: string; wide?: boolean };
+
+export function readFrameMeta(value: unknown): FrameMetaLine[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const lines = value.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const record = item as { label?: unknown; value?: unknown; wide?: unknown };
+    const label = typeof record.label === "string" ? record.label.trim().slice(0, 40) : "";
+    const text = typeof record.value === "string" ? record.value.trim().slice(0, 500) : "";
+    if (!label || !text) return [];
+    return [{ label, value: text, ...(record.wide === true ? { wide: true as const } : {}) }];
+  });
+  return lines.length ? lines.slice(0, 24) : undefined;
+}
 
 export type Frame = {
   id: string;
@@ -380,6 +853,10 @@ export type Frame = {
   tags?: string[];
   /** More words for the same things, for search only. */
   words?: string;
+  /** Camera, light, body, and the rest, as they were when this photo was shot. */
+  meta?: FrameMetaLine[];
+  /** Which reference pictures the model received, and which were left out. */
+  refs?: FrameRefs;
 };
 
 export const SCENE_PARTS = [
@@ -433,8 +910,8 @@ export function normalizeCostumes(value: unknown): PersonaCostume[] {
   return costumes.slice(0, 6);
 }
 
-/** Face, body, and the scene already use three of the five edit images. */
-export const MAX_OVERRIDE_IMAGES = 2;
+/** Costume and override pictures share one board. Four is as many as stay readable. */
+export const MAX_OVERRIDE_IMAGES = 4;
 
 export function emptyOverrides(): SceneOverride[] {
   return SCENE_PARTS.map((part) => ({ id: part.id, enabled: false, note: "", blobId: null, sourceUrl: "" }));
@@ -496,36 +973,148 @@ export type Post = {
   photo: boolean;
   light: LightMode;
   lightRatio: LightRatio;
+  /** Softbox pattern. Used when light is studio. */
+  lightPattern: LightPattern;
+  /** Hour of the day. Used when light is natural. */
+  timeOfDay: TimeOfDay;
+  /** Hard sun or cloud. Used when light is natural. */
+  naturalLight: NaturalLight;
+  /** Reference keeps the crop in the picture. Professional uses a shot size. Amateur is a handheld crop. */
+  framing: FramingMode;
+  /** Used only when framing is professional. */
+  shot: ShotId;
+  /** Full-frame focal length. Null keeps the lens of the reference. */
+  lens: LensMm | null;
+  /** f-stop. Null keeps the aperture of the reference. */
+  aperture: ApertureStop | null;
+  /** This shoot’s sensitivity. Null uses the account level. */
+  sensitivity?: "off" | "low" | "medium" | "high" | null;
+  /** Image sends the bust diagram. Prompt sends the written shape and cup instead. */
+  bustSend?: BustSend;
   overrides: SceneOverride[];
   costumes: PersonaCostume[];
   references: ReferenceImage[];
   frames: Frame[];
 };
 
-export type LightMode = "reference" | "studio" | "ambient" | "natural-soft" | "natural-hard";
-export type LightRatio = "1:1" | "2:1" | "4:1" | "8:1";
+export type BustSend = "image" | "prompt";
 
-export const LIGHT_RATIOS: { id: LightRatio; label: string; note: string }[] = [
-  { id: "1:1", label: "1:1", note: "Flat" },
-  { id: "2:1", label: "2:1", note: "Gentle" },
-  { id: "4:1", label: "4:1", note: "Classic" },
-  { id: "8:1", label: "8:1", note: "Deep" },
+export function normalizeBustSend(value: unknown): BustSend {
+  return value === "prompt" ? "prompt" : "image";
+}
+
+export type LightMode = "reference" | "studio" | "natural";
+export type LightRatio = "1:1" | "1:2" | "1:4" | "1:8";
+export type LightPattern = "butterfly" | "rembrandt" | "loop" | "split" | "front";
+export type TimeOfDay = "dawn" | "morning" | "noon" | "afternoon" | "golden" | "dusk" | "night";
+export type NaturalLight = "hard" | "overcast";
+
+export const LIGHT_RATIOS: { id: LightRatio; label: string }[] = [
+  { id: "1:1", label: "1:1" },
+  { id: "1:2", label: "1:2" },
+  { id: "1:4", label: "1:4" },
+  { id: "1:8", label: "1:8" },
+];
+
+export const LIGHT_PATTERNS: { id: LightPattern; label: string }[] = [
+  { id: "butterfly", label: "Butterfly" },
+  { id: "rembrandt", label: "Rembrandt" },
+  { id: "loop", label: "Loop" },
+  { id: "split", label: "Split" },
+  { id: "front", label: "Front" },
+];
+
+export const TIMES_OF_DAY: { id: TimeOfDay; label: string }[] = [
+  { id: "dawn", label: "Dawn" },
+  { id: "morning", label: "Morning" },
+  { id: "noon", label: "Noon" },
+  { id: "afternoon", label: "Afternoon" },
+  { id: "golden", label: "Golden hour" },
+  { id: "dusk", label: "Dusk" },
+  { id: "night", label: "Night" },
 ];
 
 export function normalizeRatio(value: unknown): LightRatio {
-  if (value === "1:1" || value === "2:1" || value === "4:1" || value === "8:1") return value;
-  return "4:1";
+  if (value === "2:1" || value === "1:2") return "1:2";
+  if (value === "4:1" || value === "1:4") return "1:4";
+  if (value === "8:1" || value === "1:8") return "1:8";
+  if (value === "1:1") return "1:1";
+  return "1:4";
 }
 
-export const LIGHTS = [
-  { id: "studio", label: "Studio lighting" },
-  { id: "ambient", label: "Only ambient light" },
-  { id: "natural", label: "Natural directional light" },
+export function normalizeLight(value: unknown): LightMode {
+  if (value === "studio") return "studio";
+  if (value === "natural" || value === "ambient" || value === "natural-soft" || value === "natural-hard") return "natural";
+  return "reference";
+}
+
+export function normalizePattern(value: unknown): LightPattern {
+  if (value === "butterfly" || value === "rembrandt" || value === "loop" || value === "split" || value === "front") return value;
+  return "loop";
+}
+
+export function normalizeTime(value: unknown): TimeOfDay {
+  if (
+    value === "dawn" ||
+    value === "morning" ||
+    value === "noon" ||
+    value === "afternoon" ||
+    value === "golden" ||
+    value === "dusk" ||
+    value === "night"
+  ) {
+    return value;
+  }
+  return "afternoon";
+}
+
+export function normalizeNatural(value: unknown, light?: unknown): NaturalLight {
+  if (value === "hard" || value === "overcast") return value;
+  if (light === "natural-hard") return "hard";
+  return "overcast";
+}
+
+export type FramingMode = "reference" | "professional" | "amateur";
+
+export const SHOTS = [
+  { id: "ecu", label: "Extreme close-up", crop: "the eyes and mouth fill the frame" },
+  { id: "cu", label: "Close-up", crop: "the head fills the frame, with a little of the neck" },
+  { id: "mcu", label: "Medium close-up", crop: "the head and shoulders fill the frame" },
+  { id: "ms", label: "Medium", crop: "the frame runs from the waist up" },
+  { id: "mfs", label: "Medium full", crop: "the frame runs from mid-thigh up" },
+  { id: "fs", label: "Full shot", crop: "the whole body is in frame, head to feet, with a little ground" },
+  { id: "ws", label: "Wide", crop: "the person is small in the place, with room around them" },
+  { id: "ews", label: "Extreme wide", crop: "the place dominates and the person is far away" },
 ] as const;
 
-export function normalizeLight(value: unknown): LightMode {
-  if (value === "studio" || value === "ambient" || value === "natural-soft" || value === "natural-hard") return value;
+export type ShotId = (typeof SHOTS)[number]["id"];
+
+export const LENSES = [18, 24, 35, 50, 85, 120, 200, 300] as const;
+export type LensMm = (typeof LENSES)[number];
+
+/** f/5.6 stands in for the stop after f/4, then f/8 and f/11. */
+export const APERTURES = [1.4, 2.8, 3.2, 4, 5.6, 8, 11] as const;
+export type ApertureStop = (typeof APERTURES)[number];
+
+export function normalizeFraming(value: unknown): FramingMode {
+  if (value === "professional" || value === "amateur") return value;
   return "reference";
+}
+
+export function normalizeShot(value: unknown): ShotId {
+  const found = SHOTS.find((shot) => shot.id === value);
+  return found ? found.id : "ms";
+}
+
+export function normalizeLens(value: unknown): LensMm | null {
+  const number = typeof value === "number" ? value : Number(value);
+  return LENSES.find((item) => item === number) ?? null;
+}
+
+export function normalizeAperture(value: unknown): ApertureStop | null {
+  const number = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(number)) return null;
+  return APERTURES.find((item) => Math.abs(item - number) < 0.05) ?? null;
 }
 
 export const MAX_PERSONAS = 2;

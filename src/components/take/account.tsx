@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Sheet } from "@/components/take/parts";
+import { Sheet, Switch } from "@/components/take/parts";
+import { SENSITIVITIES, useAdmin } from "@/lib/take/admin";
 import { ExportSheet, ImportSheet } from "@/components/take/transfer";
 import { Button } from "@/components/ui/button";
 import { authEnabled, signOut } from "@/lib/auth/client";
@@ -84,9 +85,15 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
   const [moving, setMoving] = useState<"" | "out" | "in">("");
+  const bodyEdits = useAdmin((state) => state.bodyEdits);
+  const sensitivity = useAdmin((state) => state.sensitivity);
+  const loadAdmin = useAdmin((state) => state.load);
+  const setBodyEdits = useAdmin((state) => state.setBodyEdits);
+  const setSensitivity = useAdmin((state) => state.setSensitivity);
   useEffect(() => {
     void refreshUsage();
-  }, []);
+    loadAdmin();
+  }, [loadAdmin]);
   if (moving === "out") return <ExportSheet onClose={onClose} />;
   if (moving === "in") return <ImportSheet onClose={onClose} />;
   return (
@@ -112,6 +119,54 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
                   })
                 : "The balance isn’t available from this key yet."}
           </p>
+        </div>
+        <div className="grid gap-3 border-t border-line pt-4">
+          <div>
+            <p className="text-sm font-semibold">Admin</p>
+            <p className="mt-1 text-[13px] leading-[18px] text-muted">
+              These apply on this device, for every model and shoot.
+            </p>
+          </div>
+          <Switch
+            label="Body shape"
+            note="AI models only. Select and change sizes, bust or chest, and glute."
+            on={bodyEdits}
+            onToggle={() => setBodyEdits(!bodyEdits)}
+          />
+          <div>
+            <p className="text-sm font-semibold">Content sensitivity</p>
+            <p className="mt-1 text-[13px] leading-[18px] text-muted">
+              How sensual the clothing and pose may be. A shoot never goes past this, and never
+              makes prohibited sexual content.
+            </p>
+            <div className="mt-2 grid gap-2" role="radiogroup" aria-label="Content sensitivity">
+              {SENSITIVITIES.map((level) => {
+                const on = sensitivity === level.id;
+                return (
+                  <button
+                    key={level.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    onClick={() => setSensitivity(level.id)}
+                    className="flex items-start gap-3 rounded-md py-1 text-left"
+                  >
+                    <span
+                      className={`mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border-2 ${on ? "border-ink" : "border-[#8a8a8a]"}`}
+                    >
+                      {on ? <span className="size-2.5 rounded-full bg-ink" /> : null}
+                    </span>
+                    <span>
+                      <span className="block text-sm font-semibold">{level.label}</span>
+                      <span className="mt-0.5 block text-[13px] leading-[18px] text-muted">
+                        {level.note}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
         <div className="grid gap-2">
           <p className="text-sm font-semibold">Move to another login</p>
