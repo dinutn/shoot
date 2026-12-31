@@ -92,8 +92,7 @@ import {
   type Post,
   type ScenePartId,
 } from "@/lib/take/types";
-import { photoLines } from "@/lib/take/library";
-import { readTags } from "@/lib/take/photo-tags";
+import { readShotDetails, readTags } from "@/lib/take/photo-tags";
 import {
   faceLine,
   faceWarning,
@@ -516,6 +515,9 @@ function PostStudio({ postId }: { postId: string }) {
       sex: "female" | "male";
       glute: number | null;
       gluteShape: string;
+      waist: number | null;
+      hip: number | null;
+      thigh: number | null;
       /** The main face was cropped by hand, so the server must not trim it again. */
       faceWhole: boolean;
       bodySheet: { dataUrl: string; count: number; views: string[] } | null;
@@ -601,6 +603,9 @@ function PostStudio({ postId }: { postId: string }) {
         sex: modelSex(person.sex),
         glute: real ? null : person.analysis?.body?.form?.glute ?? null,
         gluteShape: real ? "" : person.analysis?.body?.form?.gluteShape ?? "",
+        waist: real ? null : person.analysis?.body?.form?.waist ?? null,
+        hip: real ? null : person.analysis?.body?.form?.hip ?? null,
+        thigh: real ? null : person.analysis?.body?.form?.thigh ?? null,
         faceDataUrls,
         bodyDataUrl: "",
         bodyRefs,
@@ -781,19 +786,18 @@ function PostStudio({ postId }: { postId: string }) {
               status.sent?.length || status.held?.length
                 ? { sent: status.sent ?? [], held: status.held ?? [] }
                 : undefined,
-            meta: livePost
-              ? [
-                  ...photoLines(livePost, frame, selected),
-                  ...(status.sent?.length
-                    ? [{ label: "Sent", value: status.sent.join(", "), wide: true as const }]
-                    : []),
-                  ...(status.held?.length
-                    ? [{ label: "Not sent", value: status.held.join(", "), wide: true as const }]
-                    : []),
-                ]
-              : undefined,
+            meta: [
+              {
+                label: "Time",
+                value: new Date(frame.createdAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }),
+              },
+              { label: "Frame", value: `${versionName(frame.version)} · ${frame.aspect}` },
+              { label: "Photograph", value: "Reading the photograph…", wide: true },
+              ...(frame.note.trim() ? [{ label: "Note", value: frame.note.trim(), wide: true as const }] : []),
+            ],
           });
           void readTags(postId, frame.id);
+          void readShotDetails(postId, frame.id);
           void measureFrame(postId, frame.id);
           return;
         }
@@ -2627,21 +2631,14 @@ function FaceMatchPanel({
   const line = faceLine();
   const match = frame.match;
   const low = lowMatch(match, line);
-  const stored = (frame.meta?.length ? frame.meta : photoLines(post, frame, people)).filter(
-    (item) => item.label !== "Face" && item.label !== "Sent" && item.label !== "Not sent",
-  );
-  const liveBust = stored.some((item) => item.label === "Bust shape" || item.label.endsWith(" Bust shape"))
-    ? []
-    : photoLines(post, frame, people).filter(
-        (item) =>
-          item.label === "Bust shape" ||
-          item.label === "Bust size" ||
-          item.label === "Bust curve" ||
-          item.label.endsWith(" Bust shape") ||
-          item.label.endsWith(" Bust size") ||
-          item.label.endsWith(" Bust curve"),
-      );
-  const lines = [...stored, ...liveBust];
+  const fromPicture = frame.meta?.some((item) => item.label === "Costume" || item.label === "Photograph");
+  const unread = frame.meta?.some((item) => item.label === "Photograph" && item.value.startsWith("Couldn’t"));
+  useEffect(() => {
+    if (frame.status === "ready" && frame.blobId && !fromPicture && !unread) void readShotDetails(post.id, frame.id);
+  }, [unread, frame.blobId, frame.id, frame.status, fromPicture, post.id]);
+  const lines = fromPicture
+    ? frame.meta!.filter((item) => item.label !== "Face" && item.label !== "Sent" && item.label !== "Not sent")
+    : [{ label: "Photograph", value: frame.blobId ? "Reading the photograph…" : "No photograph yet.", wide: true as const }];
   const sent = frame.refs?.sent ?? [];
   const held = frame.refs?.held ?? [];
   return (

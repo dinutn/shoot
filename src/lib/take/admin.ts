@@ -77,6 +77,19 @@ export function sensitivityText(level: Sensitivity): string {
   return `${LEVEL_TEXT[level]} Apply this level to clothing, pose, camera angle, framing, and styling together. Do not go past this level. Do not make the person more sensual than the level allows. If a note or a reference asks for more, keep this level. Do not make every picture sensual. Keep the fashion the user asked for. Never generate prohibited sexual content, nudity, or sexual acts.`;
 }
 
+/** The last line of a shoot. It can cover skin the reference shows, without changing the outfit. */
+export function sensitivityLock(level: Sensitivity): string {
+  const cover =
+    level === "off"
+      ? "No cleavage, no bare midriff, no crop that shows the stomach, and no neckline below a normal collar. If the reference shows skin this level forbids, extend the same colour garment until that skin is covered."
+      : level === "low"
+        ? "A modest neckline and little skin. No deep cleavage and no bare midriff."
+        : level === "medium"
+          ? "A fashion neckline is allowed. No nudity and no explicit pose."
+          : "A revealing but non-explicit neckline is allowed. No nudity and no sexual pose.";
+  return `Sensitivity lock. This wins over the reference wherever skin would show. The level is ${level}. ${cover} Do not switch to a different outfit, and do not make the picture more revealing than this level.`;
+}
+
 export const useAdmin = create<{
   bodyEdits: boolean;
   sensitivity: Sensitivity;

@@ -14,8 +14,8 @@ import {
   metaContent,
   pickBestImages,
 } from "@/lib/take/ig-parse";
-import { SCENE_PARTS, SHOTS, bodyViewLabel, bustLook, bustShapeLabel, bustSolve, bustWithPicture, defaultItemLine, defaultScaleLock, modelSex, readScale, normalizeAperture, normalizeFraming, normalizeLens, normalizeLight, normalizeNatural, normalizePattern, normalizeRatio, normalizeShot, normalizeTime, readBodyForm, viewScore, type Analysis, type AspectId, type BodyForm, type DefaultScale, type LightMode, type LightPattern, type LightRatio, type ModelSex, type NaturalLight, type ScenePartId, type TimeOfDay } from "@/lib/take/types";
-import { normalizeSensitivity, sensitivityText } from "@/lib/take/admin";
+import { SCENE_PARTS, SHOTS, bodyViewLabel, bustLook, bustShapeLabel, bustSolve, bustValues, bustWithPicture, defaultItemLine, defaultScaleLock, hipLook, modelSex, readScale, normalizeAperture, normalizeFraming, normalizeLens, normalizeLight, normalizeNatural, normalizePattern, normalizeRatio, normalizeShot, normalizeTime, readBodyForm, viewScore, type Analysis, type AspectId, type BodyForm, type DefaultScale, type LightMode, type LightPattern, type LightRatio, type ModelSex, type NaturalLight, type ScenePartId, type TimeOfDay } from "@/lib/take/types";
+import { normalizeSensitivity, sensitivityLock, sensitivityText } from "@/lib/take/admin";
 import { shotsFromReading } from "@/lib/take/shots";
 
 const UA =
@@ -916,7 +916,7 @@ function readPeople(
   fallbackFaces: string[],
   fallbackBody: string,
   fallbackPrompt: string,
-): { name: string; imagePrompt: string; sizes: string; bust: number | null; bustShape: string; cup: string; sex: ModelSex; glute: number | null; gluteShape: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[] }[] {
+): { name: string; imagePrompt: string; sizes: string; bust: number | null; bustShape: string; cup: string; sex: ModelSex; glute: number | null; gluteShape: string; waist: number | null; hip: number | null; thigh: number | null; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[] }[] {
   if (!Array.isArray(record.people)) {
     return [
       {
@@ -929,6 +929,9 @@ function readPeople(
         sex: "female",
         glute: null,
         gluteShape: "",
+        waist: null,
+        hip: null,
+        thigh: null,
         faceDataUrls: fallbackFaces.slice(0, 3),
         bodyDataUrl: fallbackBody,
         bodyRefs: fallbackBody ? [{ dataUrl: fallbackBody, view: "" }] : [],
@@ -941,7 +944,7 @@ function readPeople(
       },
     ];
   }
-  const people: { name: string; imagePrompt: string; sizes: string; bust: number | null; bustShape: string; cup: string; sex: ModelSex; glute: number | null; gluteShape: string; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[] }[] = [];
+  const people: { name: string; imagePrompt: string; sizes: string; bust: number | null; bustShape: string; cup: string; sex: ModelSex; glute: number | null; gluteShape: string; waist: number | null; hip: number | null; thigh: number | null; faceDataUrls: string[]; bodyDataUrl: string; bodyRefs: { dataUrl: string; view: string }[]; faceSheet: ViewSheet | null; faceWhole: boolean; bodySheet: ViewSheet | null; costumeNote: string; costumeDataUrl: string; defaults: { name: string; note: string; dataUrl: string; scale: DefaultScale | null }[] }[] = [];
   for (const item of record.people.slice(0, 2)) {
     if (!item || typeof item !== "object") continue;
     const raw = item as Record<string, unknown>;
@@ -954,6 +957,10 @@ function readPeople(
     const sex = modelSex(raw.sex);
     const glute = typeof raw.glute === "number" && Number.isFinite(raw.glute) ? raw.glute : null;
     const gluteShape = typeof raw.gluteShape === "string" ? raw.gluteShape.trim().slice(0, 20) : "";
+    const num = (key: string) => (typeof raw[key] === "number" && Number.isFinite(raw[key] as number) ? (raw[key] as number) : null);
+    const waist = num("waist");
+    const hip = num("hip");
+    const thigh = num("thigh");
     const faces = Array.isArray(raw.faceDataUrls)
       ? raw.faceDataUrls
           .filter((entry): entry is string => typeof entry === "string" && Boolean(entry.trim()))
@@ -977,7 +984,7 @@ function readPeople(
     const costumeDataUrl = typeof costumeRaw === "string" && costumeRaw.trim() ? assertDataUrl(costumeRaw, "A costume picture") : "";
     const defaults = readDefaults(raw.defaults);
     if (!faces.length && !body) continue;
-    people.push({ name, imagePrompt, sizes, bust, bustShape, cup, sex, glute, gluteShape, faceDataUrls: faces, bodyDataUrl: body, bodyRefs: refs, faceSheet: readSheet(raw.faceSheet), faceWhole: raw.faceWhole === true, bodySheet: readSheet(raw.bodySheet), costumeNote, costumeDataUrl, defaults });
+    people.push({ name, imagePrompt, sizes, bust, bustShape, cup, sex, glute, gluteShape, waist, hip, thigh, faceDataUrls: faces, bodyDataUrl: body, bodyRefs: refs, faceSheet: readSheet(raw.faceSheet), faceWhole: raw.faceWhole === true, bodySheet: readSheet(raw.bodySheet), costumeNote, costumeDataUrl, defaults });
   }
   return people;
 }
@@ -1282,6 +1289,14 @@ function coverRect(
   return encodeJpeg(data, width, height);
 }
 
+function looksFrom(
+  people: { bust: number | null; bustShape: string; cup: string; sex: string }[],
+): string[] {
+  return people
+    .map((person) => (person.sex !== "male" && typeof person.bust === "number" ? bustLook(person.bust, person.bustShape, person.cup) : ""))
+    .filter(Boolean);
+}
+
 /** The same front-and-side bust for a shape and cup, so two shoots cannot drift. */
 function bustPlate(chest: number, shape: string, cup: string): string | null {
   const model = bustSolve(chest, shape, cup);
@@ -1337,7 +1352,7 @@ function bustPlate(chest: number, shape: string, cup: string): string | null {
       lastY = y;
     }
   };
-  const reach = Math.min(78, Math.max(16, model.forward * 22));
+  const reach = Math.min(110, Math.max(18, model.forward * 46));
   if (model.side > 0) {
     const extra = Math.min(28, Math.round(model.side * 22));
     drawCurve(side, reach + extra);
@@ -1577,14 +1592,15 @@ async function renderTake(
   });
   const faceBox = read?.face ?? DEFAULT_FACE;
   const coveredFace = continuing ? "" : coverReferenceFace(data.sceneDataUrl, faceBox) || data.sceneDataUrl;
-  const scenePlate = continuing
-    ? ""
-    : coverRect(coveredFace, {
-        x: Math.max(0, faceBox.x - faceBox.w * 0.85),
-        y: Math.min(0.5, faceBox.y + faceBox.h * 0.7),
-        w: Math.min(0.98, Math.max(0.72, faceBox.w * 3.4)),
-        h: Math.min(0.88, Math.max(0.5, faceBox.h * 3.8)),
-      }) || coveredFace;
+  const bustPatch = {
+    x: Math.max(0.05, faceBox.x + faceBox.w * 0.05),
+    y: Math.min(0.78, faceBox.y + faceBox.h * 0.92),
+    w: Math.min(0.62, Math.max(0.22, faceBox.w * 1.15)),
+    h: Math.min(0.22, Math.max(0.1, faceBox.h * 0.85)),
+  };
+  bustPatch.w = Math.min(bustPatch.w, 0.98 - bustPatch.x);
+  bustPatch.h = Math.min(bustPatch.h, 0.98 - bustPatch.y);
+  const scenePlate = continuing ? "" : coverRect(coveredFace, bustPatch) || coveredFace;
   const images: string[] = [];
   const detail: string[] = [];
   const viewText = [scene?.camera, scene?.framing, data.note].filter(Boolean).join(" ");
@@ -1622,7 +1638,7 @@ async function renderTake(
       url: plate,
       name: `${person.name} bust diagram`,
       text:
-        `Image {slot} is a clothed fit card for ${person.name}, not a person and not something to draw. The wide mark is the front width of the bodice. The narrow mark is how far the clothed chest projects. It is ${label}, cup ${person.cup}. Match those two sizes. The person in the photograph stays fully clothed. Do not bare the chest.`,
+        `Image {slot} is the bust shape for ${person.name}, not a person and not an object in the photograph. It is ${label}, cup ${person.cup}. ${bustLook(person.bust, person.bustShape, person.cup)} Match this shape and this cup. A round bust is not a pear, bell, east-west, or slender bust. The person stays fully clothed. Do not bare the chest.`,
     };
   }
   function bodyItem(person: (typeof people)[number]) {
@@ -1799,7 +1815,7 @@ async function renderTake(
     if (
       add(
         scenePlate,
-        `Image {slot} is the main reference. Use it for what was not overridden. Do not use its face for identity. Its face and its chest are covered. Paint a new bust in the covered area from the bust lock. Do not restore the bust that was covered.${skip.length ? ` Do not use its ${skip.join(", ")}.` : ""}${referenceBust()}`,
+        `Image {slot} is the main reference. Use it for what was not overridden. Do not use its face for identity. Its face is covered. A small patch covers only the bust volume. The clothes around that patch stay: the colour, the neckline, the sleeves, the layers, and the rest of the outfit. Paint that same garment over the patch.${skip.length ? ` Do not use its ${skip.join(", ")}.` : ""}${referenceBust()}`,
       )
     ) {
       sent.push("Main reference");
@@ -1866,7 +1882,7 @@ async function renderTake(
       : [
           `Identity lock. ${people.map((person) => person.name).filter(Boolean).join(" and ") || "The model"} must match their own face photographs: the face shape, the nose, the jaw, the cheeks, the ears, the skin, and the hair. Do not borrow a face from the main reference.`,
           `Expression lock. There is no expression picture. Put this written expression on the model's own face, and do not take an expression from a persona photograph: ${scene?.expression}.`,
-          `${people.some((person) => person.sex === "male") && !people.some((person) => person.sex !== "male") ? "Body lock." : "Bust lock."} ${people.map((person) => bustWithPicture(person.name, person.bust, person.bustShape, person.cup, person.sex, person.glute, person.gluteShape, data.bustSend === "prompt")).filter(Boolean).join(" ") || "Build the body from the equations only."} No body photograph is attached. Do not copy one. Do not take the body from the main reference. Its chest is covered because that shape is wrong.`,
+          `${people.some((person) => person.sex === "male") && !people.some((person) => person.sex !== "male") ? "Body lock." : "Bust lock."} ${people.map((person) => bustWithPicture(person.name, person.bust, person.bustShape, person.cup, person.sex, person.glute, person.gluteShape, data.bustSend === "prompt")).filter(Boolean).join(" ") || "Build the body from the equations only."} No body photograph is attached. Do not copy one. Do not take the body from the main reference. Only the bust volume is covered. The garment around it stays.`,
           people
             .map((person) =>
               defaultScaleLock(
@@ -1937,7 +1953,7 @@ async function renderTake(
     const locked = [
       costumeOn
         ? ""
-        : `Costume stays the main reference: ${scene?.costume || "the clothes in the main reference"}. Same garments, colour, neckline, fabric, jewelry, and layers. Do not add or remove a jacket, blazer, coat, or any other layer. The covered chest is only the bust volume. Paint this same garment back over it.`,
+        : `Costume stays the main reference: ${scene?.costume || "the clothes in the main reference"}. Same garment and colour. Do not switch to a shirt, a turtleneck, a jacket, or another outfit. A small patch covers only the bust volume. Paint this same garment back over it. Where the sensitivity lock needs more coverage, extend this garment. Do not change it for a different one.`,
       replaced.has("environment")
         ? ""
         : `Environment stays the main reference: ${scene?.environment || "the place in the main reference"}. Do not change the room, the window, or the background.`,
@@ -1960,18 +1976,36 @@ async function renderTake(
       );
     }
   }
-  if (data.bustSend === "prompt") {
-    const looks = people
-      .map((person) =>
-        typeof person.bust === "number" ? bustLook(person.bust, person.bustShape, person.cup) : "",
-      )
-      .filter(Boolean);
-    if (looks.length) {
-      lines.push(
-        `Bust lock. This wins over the reference, the costume, and every earlier line, including any equation. ${looks.join(" ")} If a picture shows a different bust, that picture is wrong. Rebuild the clothed bust to this shape and this cup.`,
-      );
-    }
+  if (looksFrom(people).length) {
+    lines.push(
+      `Bust lock. This changes the bust size and shape only. It does not change the garment and it does not widen the hip. ${looksFrom(people).join(" ")} If the shape is not round, do not draw a round bust. If the cup changes, the size must change. The curve is the bust only.`,
+    );
   }
+  const hips = people
+    .map((person) =>
+      hipLook(
+        person.waist != null && person.hip != null && person.thigh != null && person.glute != null && person.bust != null
+          ? {
+              waist: person.waist,
+              hip: person.hip,
+              thigh: person.thigh,
+              glute: person.glute,
+              gluteShape: person.gluteShape,
+              chest: person.bust,
+            }
+          : null,
+      ),
+    )
+    .filter(Boolean);
+  if (hips.length) lines.push(hips.join(" "));
+  const values = people
+    .map((person) => (person.sex !== "male" && typeof person.bust === "number" ? bustValues(person.bust, person.bustShape, person.cup) : ""))
+    .filter(Boolean);
+  if (values.length) {
+    lines.push(values.join(" "));
+    for (const value of values) sent.push(value);
+  }
+  lines.push(sensitivityLock(data.sensitivity));
   const payload = {
     model: "grok-imagine-image-2.0",
     prompt: lines.join(" "),
@@ -2306,6 +2340,59 @@ export const tagPhoto = createServerFn({ method: "POST" })
       return { ok: true as const, tags, words: asText(parsed.words, "").slice(0, 300) };
     } catch (error) {
       return { ok: false as const, error: errorMessage(error, "Couldn’t read that photo.") };
+    }
+  });
+
+/** What the finished photograph shows. This is a reading of the picture, not the settings that were sent. */
+export const readPhotograph = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    const url = (input as { image?: unknown } | null)?.image;
+    if (typeof url !== "string") throw new Error("Nothing to read.");
+    return { image: assertDataUrl(url, "The photo") };
+  })
+  .handler(async ({ data }) => {
+    const result = await xai(
+      "/chat/completions",
+      {
+        model: "grok-4.5",
+        temperature: 0,
+        max_tokens: 420,
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: "Describe only what is visible in this finished photograph. Do not guess what was requested and do not repeat a setting. Reply with JSON only, keys costume, pose, place, expression, camera, light, bust. costume is the garments, colour, neckline, layers, and jewelry you can see. pose is how the body stands or sits and where the arms are. place is the setting. expression is the mouth, teeth, gaze, and brows. camera is the angle, the crop, and an estimated full-frame lens and f-stop. light is soft or hard and where it comes from. bust is the clothed chest only: how far it projects, where the fullest part sits from top to bottom, how far apart the two sides sit, and whether the sides match. Say if it reads round, low and full, wide and shallow, or narrow. Do not invent a cup letter. Do not name the person, their age, or their ethnicity.",
+              },
+              { type: "image_url", image_url: { url: data.image } },
+            ],
+          },
+        ],
+      },
+      30_000,
+    );
+    if (!result.ok) return { ok: false as const, error: result.error };
+    try {
+      const parsed = extractJson(messageText(result.json)) as Record<string, unknown>;
+      const line = (label: string, key: string) => {
+        const value = asText(parsed[key], "").slice(0, 280);
+        return value ? { label, value, wide: true as const } : null;
+      };
+      const lines = [
+        line("Costume", "costume"),
+        line("Pose", "pose"),
+        line("Place", "place"),
+        line("Expression", "expression"),
+        line("Camera", "camera"),
+        line("Light", "light"),
+        line("Bust", "bust"),
+      ].filter((item): item is { label: string; value: string; wide: true } => Boolean(item));
+      if (!lines.length) return { ok: false as const, error: "Couldn’t read that photograph." };
+      return { ok: true as const, lines };
+    } catch (error) {
+      return { ok: false as const, error: errorMessage(error, "Couldn’t read that photograph.") };
     }
   });
 

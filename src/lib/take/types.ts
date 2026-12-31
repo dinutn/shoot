@@ -266,7 +266,14 @@ const SHAPE_LOOK: Record<string, string> = {
     "The shape is round, but her own left side projects further than her own right side. The left side of her body stays larger when she turns.",
 };
 
-/** What the equation looks like in a clothed photograph. The same numbers always print the same words. */
+/** The numbers only, short enough to stay the last word on the bust. */
+export function bustValues(chest: number, shape?: string, cup?: string): string {
+  const model = bustSolve(chest, shape, cup);
+  if (!model) return "";
+  const apart = (model.gap * model.width).toFixed(2);
+  const down = Math.round(model.apex * 100);
+  return `Bust values. Shape ${model.shape}. Cup ${model.cup}. W=${fixed(model.width)} C=${fixed(model.inches)} P=${fixed(model.forward)} A=${fixed(model.apex)} Ru=${fixed(model.ru)} Rl=${fixed(model.rl)} G=${fixed(model.gap)} S=${fixed(model.side)}. Projects ${fixed(model.forward)} head-widths. Fullest line ${down}% down. Points ${apart} apart. Curve z(t) = ${fixed(model.forward)} × max(0, 1 - ((t - ${fixed(model.apex)}) / R)^2). R=${fixed(model.ru)} above the fullest line and R=${fixed(model.rl)} below it. Use these numbers. Do not guess a larger or rounder bust.`;
+}
 export function bustLook(chest: number, shape?: string, cup?: string): string {
   const model = bustSolve(chest, shape, cup);
   if (!model) return "";
@@ -335,7 +342,21 @@ export function gluteSolve(depth: number, shape?: string): GluteModel | null {
   };
 }
 
-/** The glute as one equation. The same size and shape always print the same line. */
+/** The hip in words the picture can follow. The same numbers always print the same line. */
+export function hipLook(form: {
+  waist: number;
+  hip: number;
+  thigh: number;
+  glute: number;
+  gluteShape: string;
+  chest: number;
+} | null): string {
+  if (!form || ![form.waist, form.hip, form.thigh, form.glute, form.chest].every((value) => Number.isFinite(value))) return "";
+  const extra = Math.max(0, Math.round((form.hip - form.waist) * 100) / 100);
+  const model = gluteSolve(form.glute, form.gluteShape);
+  const againstBust = form.hip <= form.chest + 0.05 ? "The hip is not wider than the bust." : "The hip is only a little wider than the bust.";
+  return `Hip lock. This wins over the reference body. Do not copy the hips, the seat, or the thighs from the reference or from a costume. Waist ${form.waist.toFixed(2)} head-widths. Hip ${form.hip.toFixed(2)} head-widths across, only ${extra.toFixed(2)} wider than the waist. ${againstBust} Each thigh is ${form.thigh.toFixed(2)} head-widths and stays under the hip, not ballooned beside it. The glute projects ${form.glute.toFixed(2)} head-widths backward only, shape ${form.gluteShape || "as measured"}. It does not flare out to the sides. ${model ? `Glute curve y(t) = ${model.depth.toFixed(2)} × ${model.width.toFixed(2)} × max(0, 1 - ((t - ${model.lift.toFixed(2)}) / 0.50)^2). Use this curve for the seat only.` : ""} Do not widen the hips.`.replace(/\s+/g, " ");
+}
 export function gluteMath(depth: number, shape?: string): string {
   const model = gluteSolve(depth, shape);
   if (!model) return "";
