@@ -813,6 +813,7 @@ function normalizePost(post: Post): Post {
     shot: normalizeShot(post.shot),
     lens: normalizeLens(post.lens),
     aperture: normalizeAperture(post.aperture),
+    productOnly: post.productOnly === true,
     sensitivity: shootSensitivity(post.sensitivity),
     bustSend: normalizeBustSend(post.bustSend),
     overrides: normalizeOverrides(post.overrides),

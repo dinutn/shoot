@@ -301,6 +301,7 @@ function PostStudio({ postId }: { postId: string }) {
   const resumeRef = useRef<() => void>(() => undefined);
   const stopRequested = useRef(false);
   const accountSensitivity = useAdmin((state) => state.sensitivity);
+  const accountEngine = useAdmin((state) => state.engine);
   const loadAdmin = useAdmin((state) => state.load);
   useEffect(() => {
     loadAdmin();
@@ -472,11 +473,20 @@ function PostStudio({ postId }: { postId: string }) {
   async function runTake(frame: Frame, sceneBlobId: string, engine?: ImageEngine) {
     if (pageHidden()) return;
     const livePost = useStudio.getState().posts.find((item) => item.id === postId);
-    const ids = chosenPersonaIds(livePost ?? { personaId: null });
+    const productOnly =
+      livePost?.productOnly === true && (engine ?? readEngine()) === "cloudflare-schnell";
+    if (livePost?.productOnly === true && !productOnly) {
+      await patchFrame(postId, frame.id, {
+        status: "error",
+        error: "Product-only shoots need the Cloudflare Free (FLUX.1 schnell) engine.",
+      });
+      return;
+    }
+    const ids = productOnly ? [] : chosenPersonaIds(livePost ?? { personaId: null });
     const selected = ids
       .map((id) => useStudio.getState().personas.find((item) => item.id === id))
       .filter((item): item is Persona => Boolean(item));
-    if (!selected.length) {
+    if (!productOnly && !selected.length) {
       await patchFrame(postId, frame.id, { status: "error", error: "Choose a person." });
       return;
     }
@@ -707,6 +717,7 @@ function PostStudio({ postId }: { postId: string }) {
         sensitivity: livePost?.sensitivity ?? readSensitivity(),
         bustSend: livePost?.bustSend === "prompt" ? "prompt" : "image",
         engine: engine ?? readEngine(),
+        ...(productOnly ? { productOnly: true } : {}),
       };
       const stored = useStudio
         .getState()
@@ -992,8 +1003,13 @@ function PostStudio({ postId }: { postId: string }) {
   async function takeSelected() {
     const livePost = useStudio.getState().posts.find((item) => item.id === postId);
     if (!livePost) return;
-    const ids = chosenPersonaIds(livePost);
-    if (!ids.length) {
+    const productOnly = livePost.productOnly === true && readEngine() === "cloudflare-schnell";
+    if (livePost.productOnly === true && !productOnly) {
+      setError("Product-only shoots need the Cloudflare Free (FLUX.1 schnell) engine.");
+      return;
+    }
+    const ids = productOnly ? [] : chosenPersonaIds(livePost);
+    if (!productOnly && !ids.length) {
       setError("Select a model.");
       return;
     }
@@ -1126,8 +1142,9 @@ function PostStudio({ postId }: { postId: string }) {
       setError("Use a finished photograph.");
       return;
     }
-    const ids = chosenPersonaIds(live);
-    if (!ids.length || !source.blobId || source.status !== "ready") {
+    const productOnly = live.productOnly === true;
+    const ids = productOnly ? [] : chosenPersonaIds(live);
+    if ((!productOnly && !ids.length) || !source.blobId || source.status !== "ready") {
       setError("Use a finished photograph.");
       return;
     }
@@ -1960,6 +1977,31 @@ function PostStudio({ postId }: { postId: string }) {
           </section>
 
           <section>
+            <Label>Shoot subject</Label>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Shoot subject">
+              <Choice
+                on={post.productOnly !== true}
+                onClick={() => void patchPost(postId, { productOnly: false })}
+              >
+                Person / model
+              </Choice>
+              <Choice
+                on={post.productOnly === true}
+                onClick={() => void patchPost(postId, { productOnly: true })}
+              >
+                Product-only
+              </Choice>
+            </div>
+            {post.productOnly === true ? (
+              <p className="mt-2 text-[13px] leading-[18px] text-muted">
+                {accountEngine === "cloudflare-schnell"
+                  ? "Objects alone, with no person. No model is needed."
+                  : "Product-only works only with Cloudflare Free (FLUX.1 schnell). Choose that engine in Admin, or pick Person / model."}
+              </p>
+            ) : null}
+          </section>
+
+          <section>
             <Label side={personaIds.length > 1 ? "2 selected" : undefined}>
               02 Select model(s)
             </Label>
@@ -2446,15 +2488,26 @@ function PostStudio({ postId }: { postId: string }) {
         ) : (
           <Button
             full
-            disabled={!references.length || !personaIds.length}
+            disabled={
+              !references.length ||
+              (post.productOnly === true
+                ? accountEngine !== "cloudflare-schnell"
+                : !personaIds.length)
+            }
             onClick={() => void takeSelected()}
           >
-            {!personaIds.length
-              ? "Select a model"
-              : !references.length
-                ? "Add a reference"
-                : `Shoot ${chosenCount} ${chosenCount === 1 ? "image" : "images"}`}
-            {references.length && personaIds.length ? <ArrowIcon /> : null}
+            {post.productOnly === true
+              ? accountEngine !== "cloudflare-schnell"
+                ? "Product-only needs schnell"
+                : !references.length
+                  ? "Add a reference"
+                  : `Shoot ${chosenCount} ${chosenCount === 1 ? "image" : "images"}`
+              : !personaIds.length
+                ? "Select a model"
+                : !references.length
+                  ? "Add a reference"
+                  : `Shoot ${chosenCount} ${chosenCount === 1 ? "image" : "images"}`}
+            {references.length && (post.productOnly === true ? accountEngine === "cloudflare-schnell" : personaIds.length) ? <ArrowIcon /> : null}
           </Button>
         )}
         {!takingNow &&

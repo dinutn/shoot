@@ -1058,6 +1058,8 @@ export type Post = {
   lens: LensMm | null;
   /** f-stop. Null keeps the aperture of the reference. */
   aperture: ApertureStop | null;
+  /** Product-only: objects alone, no person. Only used with the schnell engine. Missing means a person shoot. */
+  productOnly?: boolean;
   /** This shoot’s sensitivity. Null uses the account level. */
   sensitivity?: "off" | "low" | "medium" | "high" | null;
   /** Image sends the bust diagram. Prompt sends the written shape and cup instead. */

@@ -166,7 +166,7 @@ export type SchnellSensitivity = "off" | "low" | "medium" | "high";
  * The level meanings match SENSITIVITIES in admin.ts, which Grok reads.
  */
 const SCHNELL_SENSITIVITY: Record<SchnellSensitivity, string> = {
-  off: "Modest professional fashion photograph. The outfit is modest and fully covering, with a high neckline, covered shoulders, covered chest and covered midriff, in professional commercial and editorial styling. If the requested outfit is more revealing, keep its garment and colour in a modest, fully covering version. Relaxed, professional pose and natural expression.",
+  off: "Modest professional fashion photograph. The outfit is modest and fully covering, with a high neckline, sleeves, covered shoulders, covered chest, covered midriff and a modest hemline, in professional commercial and editorial styling. One adult model only. If the requested outfit is more revealing, keep its garment and colour in a modest, fully covering version. Relaxed, professional pose and natural expression.",
   low: "Elegant, tasteful fashion photograph with subtle glamour, a modest neckline and little exposed skin, in a relaxed, confident pose.",
   medium:
     "Fashion-forward editorial photograph. Bold fashion, fashionable swimwear and editorial glamour are allowed, with a confident pose and a fashion-oriented silhouette, kept tasteful and non-explicit.",
@@ -207,12 +207,22 @@ function productOnlyWording(line: string): string {
  */
 function modestWording(line: string): string {
   return line
-    .replace(/\b(?:deep(?:ly)?[- ]|very[- ])?(?:plunging|low[- ]cut|low[- ]neck(?:line)?|revealing|cleavage[- ]baring)\s+(neckline|neck|bodice|top|dress|gown)?/gi, (_m, noun) => (noun && /neck/i.test(noun) ? "high " + noun : "high-neck " + (noun ?? "neckline")))
-    .replace(/\b(?:strapless|bandeau|backless|off[- ]the[- ]shoulder|halter)\b/gi, "high-neck, sleeveless but shoulder-covering")
+    .replace(/\b(?:deep(?:ly)?[- ]|very[- ])?(?:plunging|low[- ]cut|low[- ]neck(?:line)?|revealing|cleavage[- ]baring|sweetheart)(?:\s+(neckline|neck|bodice|top|dress|gown))?/gi, (_m, noun) => (noun && /neck/i.test(noun) ? "high " + noun : "high-neck " + (noun ?? "neckline")))
+    .replace(/\b(?:strapless|bandeau|backless|off[- ]the[- ]shoulder|halter)\b/gi, "high-neck, shoulder-covering")
+    .replace(/\b(?:thin|spaghetti|delicate)[- ]straps?\b|\bspaghetti[- ]strap\b/gi, "sleeves")
     .replace(/\b(?:high|thigh[- ]high|deep)[- ]slit\b|\bslit\b/gi, "full-length skirt")
-    .replace(/\b(?:lingerie|underwear|bikini|bralette)\b/gi, "modest outfit")
+    .replace(/\b(?:lingerie|underwear|bikini|bralette|bodysuit|swimsuit|swimwear|bathing suit|monokini)\b/gi, "modest outfit")
+    .replace(/\b(?:sports bra|bralette top|crop top|cropped top|bralet)\b/gi, "modest long-sleeve athletic top")
     .replace(/\b(?:sheer|see[- ]through|transparent)\b/gi, "opaque")
-    .replace(/\b(?:crop top|cropped top|bralet)\b/gi, "modest top")
+    .replace(/\b(?:bare|exposed|visible) (midriff|stomach|belly|legs|shoulders)\b/gi, "covered $1")
+    .replace(/\bshowing the (?:stomach|midriff|belly)\b/gi, "covering the waist")
+    .replace(/\b(?:slipping|sliding|falling) off (?:the |her |his )?shoulders\b/gi, "worn closed over the shoulders")
+    .replace(/\bunbuttoned(?: low)?\b/gi, "buttoned to the collar")
+    .replace(/\b(?:short hem|mini|micro)\b/gi, "knee-length hem")
+    .replace(/\b(?:boudoir)\b/gi, "elegant indoor")
+    .replace(/\b(?:lace)\b/gi, "smooth")
+    .replace(/\b(?:low-rise|low rise)\b/gi, "high-waisted")
+    .replace(/\bcover-up open\b/gi, "cover-up worn closed")
     .replace(/\b(?:seductive|sensual|sultry|provocative|sexy)\b/gi, "elegant")
     .replace(/\s+/g, " ")
     .trim();

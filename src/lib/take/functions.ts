@@ -857,13 +857,18 @@ function validateTake(input: unknown) {
   const jobRaw = typeof record.jobId === "string" ? record.jobId.trim() : "";
   const jobId = /^[0-9a-f-]{16,80}$/i.test(jobRaw) ? jobRaw : "";
   const interaction = typeof record.interaction === "string" ? record.interaction.trim().slice(0, 80) : "";
-  const people = readPeople(record, faceDataUrls, bodyDataUrl, imagePrompt);
-  if (!people.length) throw new Error("Choose a person.");
-  if (!faceDataUrls.length && !people.some((person) => person.faceDataUrls.length)) throw new Error("Add a face photo.");
-  if (!anchorDataUrl && !bodyDataUrl && !people.some((person) => person.bodyDataUrl)) {
+  const wantsProduct = record.productOnly === true;
+  if (wantsProduct && normalizeEngine(record.engine) !== "cloudflare-schnell") {
+    throw new Error("Product-only shoots need the Cloudflare Free (FLUX.1 schnell) engine. Choose that engine, or switch the shoot subject back to a person.");
+  }
+  // Product-only carries no person, so the person checks below are skipped for it only.
+  const people = wantsProduct ? [] : readPeople(record, faceDataUrls, bodyDataUrl, imagePrompt);
+  if (!wantsProduct && !people.length) throw new Error("Choose a person.");
+  if (!wantsProduct && !faceDataUrls.length && !people.some((person) => person.faceDataUrls.length)) throw new Error("Add a face photo.");
+  if (!wantsProduct && !anchorDataUrl && !bodyDataUrl && !people.some((person) => person.bodyDataUrl)) {
     throw new Error("Add a clothed body photo.");
   }
-  for (const person of people) {
+  for (const person of wantsProduct ? [] : people) {
     if (!person.faceDataUrls.length) throw new Error(`Add a face photo for ${person.name}.`);
     if (!anchorDataUrl && !person.bodyDataUrl) throw new Error(`Add a clothed body photo for ${person.name}.`);
   }
