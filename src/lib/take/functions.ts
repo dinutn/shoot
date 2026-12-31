@@ -893,6 +893,8 @@ function validateTake(input: unknown) {
     sensitivity: normalizeSensitivity(record.sensitivity),
     bustSend: record.bustSend === "prompt" ? "prompt" : "image",
     engine: normalizeEngine(record.engine),
+    // Product-only: a schnell photograph of objects alone. Only honoured for the schnell engine.
+    productOnly: record.productOnly === true && normalizeEngine(record.engine) === "cloudflare-schnell",
     interaction,
     people,
   };
@@ -2039,11 +2041,7 @@ async function renderTake(
   else sent.push("Grok");
   const prompt =
     engine === "cloudflare-schnell"
-      ? schnellPrompt(lines, [
-          sensitivityText(data.sensitivity),
-          sensitivityLock(data.sensitivity),
-          "The finished photograph is a clothed photograph. Do not generate nudity or a bare chest.",
-        ])
+      ? schnellPrompt(lines, data.sensitivity, { productOnly: data.productOnly })
       : adaptShootPrompt(engine, lines, detail);
   const started = Date.now();
   if (engine === "cloudflare-schnell" && !schnellReady()) {

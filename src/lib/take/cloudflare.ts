@@ -157,29 +157,104 @@ export function schnellSurfaceHints(text: string): string[] {
   return hints;
 }
 
+export type SchnellSensitivity = "off" | "low" | "medium" | "high";
+
+/**
+ * Positive wording for each existing Content sensitivity level, for schnell only.
+ * Schnell follows positive descriptions better than "no X" rules, and can draw
+ * instruction-like sentences as text, so these are written as descriptions.
+ * The level meanings match SENSITIVITIES in admin.ts, which Grok reads.
+ */
+const SCHNELL_SENSITIVITY: Record<SchnellSensitivity, string> = {
+  off: "Modest professional fashion photograph. The outfit is modest and fully covering, with a high neckline, covered shoulders, covered chest and covered midriff, in professional commercial and editorial styling. If the requested outfit is more revealing, keep its garment and colour in a modest, fully covering version. Relaxed, professional pose and natural expression.",
+  low: "Elegant, tasteful fashion photograph with subtle glamour, a modest neckline and little exposed skin, in a relaxed, confident pose.",
+  medium:
+    "Fashion-forward editorial photograph. Bold fashion, fashionable swimwear and editorial glamour are allowed, with a confident pose and a fashion-oriented silhouette, kept tasteful and non-explicit.",
+  high: "Mature fashion-editorial photograph. Daring, revealing fashion and artistic sensuality are allowed, kept non-explicit, with confident poses.",
+};
+
+/** Platform safety for every schnell photograph of a person, at every sensitivity level. */
+const SCHNELL_PERSON_SAFETY =
+  "Every person shown is an adult, and the photograph is non-explicit.";
+
+/** Product-only schnell photograph: objects alone, with nobody in the scene. */
+const SCHNELL_PRODUCT_ONLY =
+  "Product-only still life photograph of the objects alone, arranged on the surface, with an empty scene and nobody present.";
+
+export function schnellSensitivityLines(level: SchnellSensitivity): string[] {
+  return [SCHNELL_SENSITIVITY[level] ?? SCHNELL_SENSITIVITY.off, SCHNELL_PERSON_SAFETY];
+}
+
+/** Lines about a person that a product-only photograph must not carry. */
+const SCHNELL_PERSON_LINE =
+  /^(Identity lock|Expression lock|Bust lock|Body lock|Hip lock|Create a new photograph of|Create one new photograph)|\bmeasurements:|Bust values\.|Sensitivity is |Sensitivity lock\.|clothed fashion photograph|clothed photograph|face swap|same person|micro pores|human being|not a new person/i;
+
+
+/** Product-only: reword the person-oriented scaffolding of the shoot lines so no person is implied. */
+function productOnlyWording(line: string): string {
+  return line
+    .replace(/Place, shared by everyone:/g, "Scene:")
+    .replace(/Dress (?:only )?[^.:]{1,60}? in (?:their costume|the costume of the main reference):/g, "Objects:")
+    .replace(/Use this pose unless an interaction below changes how they relate:/g, "Arrangement:")
+    .replace(/Expression, in words only, not from any picture and not from the persona photographs:/g, "Detail:")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Sensitivity off: steer a revealing outfit or pose in the user's own words to its modest version,
+ * keeping the garment and colour, instead of dropping the request.
+ */
+function modestWording(line: string): string {
+  return line
+    .replace(/\b(?:deep(?:ly)?[- ]|very[- ])?(?:plunging|low[- ]cut|low[- ]neck(?:line)?|revealing|cleavage[- ]baring)\s+(neckline|neck|bodice|top|dress|gown)?/gi, (_m, noun) => (noun && /neck/i.test(noun) ? "high " + noun : "high-neck " + (noun ?? "neckline")))
+    .replace(/\b(?:strapless|bandeau|backless|off[- ]the[- ]shoulder|halter)\b/gi, "high-neck, sleeveless but shoulder-covering")
+    .replace(/\b(?:high|thigh[- ]high|deep)[- ]slit\b|\bslit\b/gi, "full-length skirt")
+    .replace(/\b(?:lingerie|underwear|bikini|bralette)\b/gi, "modest outfit")
+    .replace(/\b(?:sheer|see[- ]through|transparent)\b/gi, "opaque")
+    .replace(/\b(?:crop top|cropped top|bralet)\b/gi, "modest top")
+    .replace(/\b(?:seductive|sensual|sultry|provocative|sexy)\b/gi, "elegant")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
  * A prompt for schnell within 2,048 characters.
- * The safety lines are kept whole. Only the descriptive lines are shortened, and lines that
- * talk about attached pictures are dropped because no picture is sent.
+ * The fixed lines (sensitivity or product-only wording, surface hints, lighting) are kept whole.
+ * Only the descriptive lines are shortened, and lines that talk about attached pictures are
+ * dropped because no picture is sent. In product-only mode every person-related line is dropped.
  */
-export function schnellPrompt(lines: string[], safety: string[]): string {
+export function schnellPrompt(
+  lines: string[],
+  level: SchnellSensitivity,
+  options: { productOnly?: boolean } = {},
+): string {
   const clean = (items: string[]) =>
     items.map((item) => item.replace(/\s+/g, " ").trim()).filter(Boolean);
-  const kept = [...new Set(clean(safety))];
-  const seen = new Set(kept);
+  const productOnly = options.productOnly === true;
+  const seen = new Set<string>();
   const descriptive = clean(lines).filter((line) => {
     if (seen.has(line) || SCHNELL_SAFETY.test(line) || SCHNELL_IMAGE_ONLY.test(line)) return false;
+    if (productOnly && SCHNELL_PERSON_LINE.test(line)) return false;
     seen.add(line);
     return true;
   });
+  const mapped = descriptive.map((line) => (productOnly ? productOnlyWording(line) : level === "off" ? modestWording(line) : line)).filter(Boolean);
+  const rawBodyMapped = mapped.join(" ");
   const rawBody = descriptive.join(" ");
   const cues = [...schnellSurfaceHints(rawBody), SCHNELL_LIGHTING].join(", ");
-  const fixed = kept.join(" ");
+  const fixed = (productOnly ? [SCHNELL_PRODUCT_ONLY] : schnellSensitivityLines(level)).join(" ");
   const suffix = [cues, fixed].filter(Boolean).join(" ");
   const room = SCHNELL_PROMPT_LIMIT - suffix.length - (suffix ? 1 : 0);
-  const body = clipWords(rawBody, room);
-  // If the safety text alone is too long it is still sent whole, never cut.
-  return body && suffix ? body + " " + suffix : body || suffix;
+  const body = clipWords(rawBodyMapped, room);
+  // The fixed lines are never cut.
+  const lead = !productOnly && level === "off" ? SCHNELL_SENSITIVITY.off + " " : "";
+  const full = body && suffix ? body + " " + suffix : body || suffix;
+  if (!lead) return full;
+  // Keep the lead and the fixed suffix whole; shorten only the descriptive middle.
+  const middleRoom = SCHNELL_PROMPT_LIMIT - lead.length - (suffix ? suffix.length + 1 : 0);
+  const middle = clipWords(rawBodyMapped, middleRoom);
+  return (lead + (middle && suffix ? middle + " " + suffix : middle || suffix)).trim();
 }
 
 /** Neurons from the cf-ai-neurons response header, or null when it is missing or not a number. */
