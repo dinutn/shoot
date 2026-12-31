@@ -103,6 +103,10 @@ export const SCHNELL_PROMPT_LIMIT = 2048;
 export const SCHNELL_NEURONS: Record<4 | 8, number> = { 4: 172.8, 8: 326.4 };
 /** Workers AI price: $0.011 per 1,000 neurons, after the shared daily allowance. */
 export const NEURON_USD = 0.011 / 1000;
+/** Workers AI free allocation shared across the account, resetting daily at 00:00 UTC (05:30 IST). */
+export const SCHNELL_DAILY_FREE_NEURONS = 10_000;
+/** Conservative safety margin applied to the per-image reservation before each schnell call. */
+export const SCHNELL_RESERVE_FACTOR = 1.1;
 
 export function schnellReady(): boolean {
   return (
@@ -127,6 +131,32 @@ function clipWords(text: string, limit: number): string {
   return (space > limit * 0.6 ? cut.slice(0, space) : cut).trimEnd() + "…";
 }
 
+/** Positive exposure/lighting cue for schnell without altering subject, framing, or composition. */
+const SCHNELL_LIGHTING = "bright, evenly lit, well-exposed, high-key softbox lighting";
+
+/**
+ * Positive surface wording for text-bearing products (watches, screens, packaging).
+ * Schnell has no negative prompt and can render meta-instructions as text, so only
+ * positive visual phrasing is added.
+ */
+export function schnellSurfaceHints(text: string): string[] {
+  const hints: string[] = [];
+  if (/\b(watch|wristwatch|timepiece|chronograph|clock)\b/i.test(text)) {
+    hints.push("blank unbranded dial, smooth clean watch face");
+  }
+  if (/\b(phone|smartphone|iphone|android|tablet|ipad|laptop|monitor|screen|display)\b/i.test(text)) {
+    hints.push("screen off, smooth glossy black glass");
+  }
+  if (
+    /\b(bottle|box|jar|can|package|packaging|label|perfume|cosmetic|skincare|carton|pouch|tube|tin|container|product)\b/i.test(
+      text,
+    )
+  ) {
+    hints.push("plain unlabeled packaging, smooth clean surface");
+  }
+  return hints;
+}
+
 /**
  * A prompt for schnell within 2,048 characters.
  * The safety lines are kept whole. Only the descriptive lines are shortened, and lines that
@@ -136,17 +166,20 @@ export function schnellPrompt(lines: string[], safety: string[]): string {
   const clean = (items: string[]) =>
     items.map((item) => item.replace(/\s+/g, " ").trim()).filter(Boolean);
   const kept = [...new Set(clean(safety))];
-  const fixed = kept.join(" ");
   const seen = new Set(kept);
   const descriptive = clean(lines).filter((line) => {
     if (seen.has(line) || SCHNELL_SAFETY.test(line) || SCHNELL_IMAGE_ONLY.test(line)) return false;
     seen.add(line);
     return true;
   });
-  const room = SCHNELL_PROMPT_LIMIT - fixed.length - (fixed ? 1 : 0);
-  const body = clipWords(descriptive.join(" "), room);
+  const rawBody = descriptive.join(" ");
+  const cues = [...schnellSurfaceHints(rawBody), SCHNELL_LIGHTING].join(", ");
+  const fixed = kept.join(" ");
+  const suffix = [cues, fixed].filter(Boolean).join(" ");
+  const room = SCHNELL_PROMPT_LIMIT - suffix.length - (suffix ? 1 : 0);
+  const body = clipWords(rawBody, room);
   // If the safety text alone is too long it is still sent whole, never cut.
-  return body && fixed ? body + " " + fixed : body || fixed;
+  return body && suffix ? body + " " + suffix : body || suffix;
 }
 
 /** Neurons from the cf-ai-neurons response header, or null when it is missing or not a number. */

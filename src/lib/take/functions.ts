@@ -2118,6 +2118,9 @@ async function renderTake(
     id: photograph.id,
     cost: photograph.ok ? photograph.cost : null,
     price: photograph.ok ? photograph.price : "unknown",
+    ...(photograph.ok && photograph.neurons !== undefined ? { neurons: photograph.neurons } : {}),
+    ...(photograph.ok && photograph.billing !== undefined ? { billing: photograph.billing } : {}),
+    ...(photograph.ok && photograph.neuronsToday !== undefined ? { neuronsToday: photograph.neuronsToday } : {}),
     ms: Date.now() - started,
     ok: photograph.ok,
     retry: photograph.attempts > 1 ? "once" : "none",
@@ -2194,7 +2197,17 @@ async function cloudflareDataUrl(found: string): Promise<string> {
 
 /** One shoot photograph from Cloudflare. The prompt and references are the same ones Grok would get. */
 type ShotPhoto =
-  | { ok: true; dataUrl: string; id: string; attempts: number; cost: number | null; price: "reported" | "list" | "unknown" }
+  | {
+      ok: true;
+      dataUrl: string;
+      id: string;
+      attempts: number;
+      cost: number | null;
+      price: "reported" | "list" | "unknown";
+      neurons?: number;
+      billing?: "free" | "paid";
+      neuronsToday?: number;
+    }
   | { ok: false; error: string; id: string; attempts: number; cost: null; price: "unknown" };
 
 function money(value: unknown): number | null {
@@ -2233,6 +2246,11 @@ async function schnellPhotograph(prompt: string): Promise<ShotPhoto> {
   if (!prompt.trim() || prompt.length > SCHNELL_PROMPT_LIMIT) {
     return fail(coded("CF", "The prompt for Cloudflare Free (FLUX.1 schnell) is empty or too long. Nothing was charged."), 0);
   }
+  const { checkSchnellQuota, recordSchnellNeurons } = await import("@/lib/take/cf-quota.server");
+  const quotaCheck = await checkSchnellQuota();
+  if (!quotaCheck.allowed) {
+    return fail(coded("QUOTA", quotaCheck.error), 0);
+  }
   let response: Response;
   try {
     response = await fetch(
@@ -2269,14 +2287,19 @@ async function schnellPhotograph(prompt: string): Promise<ShotPhoto> {
       return fail(coded("EMPTY", "Cloudflare returned no photograph."), 1);
     }
     const neurons = neuronsOf(response.headers.get("cf-ai-neurons"));
+    const usedNeurons = neurons ?? SCHNELL_NEURONS[SCHNELL_STEPS];
+    const recorded = await recordSchnellNeurons(usedNeurons, quotaCheck.quota.used);
     return {
       ok: true,
       dataUrl: "data:image/jpeg;base64," + image.replace(/\s/g, ""),
       id,
       attempts: 1,
-      // List value from the neurons used. The shared daily allowance may cover it.
-      cost: Math.round((neurons ?? SCHNELL_NEURONS[SCHNELL_STEPS]) * NEURON_USD * 10000) / 10000,
+      // List value from the neurons used; billing records whether it fell in the free daily allowance.
+      cost: Math.round(usedNeurons * NEURON_USD * 10000) / 10000,
       price: neurons === null ? "list" : "reported",
+      neurons: usedNeurons,
+      billing: recorded.billing,
+      neuronsToday: recorded.totalToday,
     };
   } catch (error) {
     return fail(coded("EMPTY", errorMessage(error, "Cloudflare returned no photograph.")), 1);
@@ -2788,7 +2811,15 @@ export const suggestInteractions = createServerFn({ method: "POST" })
 
 export const imageEngineStatus = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(() => ({ grok: true as const, cloudflare: cloudflareReady(), schnell: schnellReady() }));
+  .handler(async () => {
+    const schnell = schnellReady();
+    let schnellQuota = null;
+    if (schnell) {
+      const { readSchnellQuota } = await import("@/lib/take/cf-quota.server");
+      schnellQuota = await readSchnellQuota().catch(() => null);
+    }
+    return { grok: true as const, cloudflare: cloudflareReady(), schnell, schnellQuota };
+  });
 
 export const beginTake = createServerFn({ method: "POST" })
   .middleware([authMiddleware])

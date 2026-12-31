@@ -831,6 +831,12 @@ export type FrameGen = {
   cost: number | null;
   /** reported = in the response. list = the published unit price. unknown = not charged or not stated. */
   price: "reported" | "list" | "unknown";
+  /** Workers AI neurons consumed by this generation, when applicable. */
+  neurons?: number | null;
+  /** Whether this generation fell within the free daily allocation or incurred paid usage. */
+  billing?: "free" | "paid";
+  /** Total recorded neurons used on this UTC day after this generation. */
+  neuronsToday?: number | null;
   ms: number;
   ok: boolean;
   retry: "none" | "once";
@@ -845,12 +851,18 @@ export function readFrameGen(value: unknown): FrameGen | undefined {
   if (typeof raw.model !== "string" || !raw.model.trim()) return undefined;
   const price = raw.price === "reported" || raw.price === "list" || raw.price === "unknown" ? raw.price : "unknown";
   const cost = typeof raw.cost === "number" && Number.isFinite(raw.cost) && raw.cost >= 0 ? Math.round(raw.cost * 10000) / 10000 : null;
+  const neurons = typeof raw.neurons === "number" && Number.isFinite(raw.neurons) && raw.neurons >= 0 ? Math.round(raw.neurons * 100) / 100 : undefined;
+  const billing = raw.billing === "free" || raw.billing === "paid" ? raw.billing : undefined;
+  const neuronsToday = typeof raw.neuronsToday === "number" && Number.isFinite(raw.neuronsToday) && raw.neuronsToday >= 0 ? Math.round(raw.neuronsToday * 100) / 100 : undefined;
   return {
     provider: raw.provider,
     model: raw.model.trim().slice(0, 80),
     id: typeof raw.id === "string" ? raw.id.trim().slice(0, 80) : "",
     cost,
     price,
+    ...(neurons !== undefined ? { neurons } : {}),
+    ...(billing !== undefined ? { billing } : {}),
+    ...(neuronsToday !== undefined ? { neuronsToday } : {}),
     ms: typeof raw.ms === "number" && Number.isFinite(raw.ms) ? Math.max(0, Math.round(raw.ms)) : 0,
     ok: raw.ok === true,
     retry: raw.retry === "once" ? "once" : "none",

@@ -95,6 +95,13 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
   const setEngine = useAdmin((state) => state.setEngine);
   const [cloudflare, setCloudflare] = useState<boolean | null>(null);
   const [schnell, setSchnell] = useState<boolean | null>(null);
+  const [schnellQuota, setSchnellQuota] = useState<{
+    day: string;
+    used: number;
+    remaining: number;
+    limit: number;
+    source: "account" | "local";
+  } | null>(null);
   useEffect(() => {
     void refreshUsage();
     loadAdmin();
@@ -102,10 +109,12 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
       .then((status) => {
         setCloudflare(status.cloudflare);
         setSchnell(status.schnell);
+        setSchnellQuota(status.schnellQuota ?? null);
       })
       .catch(() => {
         setCloudflare(false);
         setSchnell(false);
+        setSchnellQuota(null);
       });
   }, [loadAdmin]);
   if (moving === "out") return <ExportSheet onClose={onClose} />;
@@ -169,7 +178,9 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
                     id: "cloudflare-schnell" as const,
                     label: "Cloudflare Free (FLUX.1 schnell)",
                     note: schnell
-                      ? "Text only, square 1024×1024, limited free daily quota. About 57 images a day fit in the account’s shared 10,000 free neurons (172.8 per image at 4 steps). Enabled on the server."
+                      ? schnellQuota
+                        ? `Text only, square 1024×1024, dev testing. Today (${schnellQuota.day} UTC): ${schnellQuota.used} / ${schnellQuota.limit.toLocaleString()} neurons used (${schnellQuota.remaining} remaining; resets 00:00 UTC / 05:30 IST${schnellQuota.source === "local" ? ", STUDIO calls only" : ""}). Blocked before paid usage.`
+                        : "Text only, square 1024×1024, limited free daily quota. About 57 images a day fit in the account’s shared 10,000 free neurons (172.8 per image at 4 steps). Enabled on the server."
                       : "Text only, square 1024×1024, limited free daily quota. Not enabled. It stays off until the server is switched on.",
                   },
                 ]

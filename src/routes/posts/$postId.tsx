@@ -2704,8 +2704,16 @@ function FaceMatchPanel({
   const sent = frame.refs?.sent ?? [];
   const held = frame.refs?.held ?? [];
   const gen = frame.gen;
+  const formatUsd = (amount: number, provider: string) =>
+    provider === "cloudflare-schnell" || (amount > 0 && amount < 0.01)
+      ? `$${amount.toFixed(4)}`
+      : `$${amount.toFixed(2)}`;
   const cost =
-    !gen || gen.cost == null ? "Not reported" : gen.price === "list" ? `List price $${gen.cost.toFixed(2)}` : `$${gen.cost.toFixed(2)}`;
+    !gen || gen.cost == null
+      ? "Not reported"
+      : gen.price === "list"
+        ? `List price ${formatUsd(gen.cost, gen.provider)}`
+        : formatUsd(gen.cost, gen.provider);
   return (
     <Panel>
       <h2 className="text-base font-semibold leading-5">Details</h2>
@@ -2788,6 +2796,23 @@ function FaceMatchPanel({
             <dt className="text-[13px] leading-[18px] text-muted">Time</dt>
             <dd className="text-sm font-semibold leading-5 text-ink">{(gen.ms / 1000).toFixed(1)}s</dd>
           </div>
+          {gen.neurons != null ? (
+            <div>
+              <dt className="text-[13px] leading-[18px] text-muted">Neurons</dt>
+              <dd className="text-sm font-semibold leading-5 text-ink">
+                {gen.neurons}
+                {gen.neuronsToday != null ? ` (${gen.neuronsToday} / 10,000 today)` : ""}
+              </dd>
+            </div>
+          ) : null}
+          {gen.billing ? (
+            <div>
+              <dt className="text-[13px] leading-[18px] text-muted">Allocation</dt>
+              <dd className="text-sm font-semibold leading-5 text-ink">
+                {gen.billing === "free" ? "Free allocation" : "Paid"}
+              </dd>
+            </div>
+          ) : null}
           <div>
             <dt className="text-[13px] leading-[18px] text-muted">Retry</dt>
             <dd className="text-sm font-semibold leading-5 text-ink">{gen.retry === "once" ? "Retried" : "None"}</dd>
