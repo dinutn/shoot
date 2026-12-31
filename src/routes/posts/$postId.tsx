@@ -48,7 +48,7 @@ import {
 } from "@/lib/take/images";
 import { readStep, useCurrentShoot, type Step, useKind } from "@/lib/take/current";
 import { shootTitle, isDefaultShootTitle, useStudio } from "@/lib/take/store";
-import { readEngine, readSensitivity, SENSITIVITIES, useAdmin } from "@/lib/take/admin";
+import { readEngine, readSensitivity, SENSITIVITIES, useAdmin, type ImageEngine } from "@/lib/take/admin";
 import { readBodyShape } from "@/lib/take/shape";
 import { onResume } from "@/lib/take/resume";
 import {
@@ -469,7 +469,7 @@ function PostStudio({ postId }: { postId: string }) {
     else if (failed) setNotice(`Added ${added}. ${failed} couldn’t be read.`);
   }
 
-  async function runTake(frame: Frame, sceneBlobId: string, engine?: "grok" | "cloudflare") {
+  async function runTake(frame: Frame, sceneBlobId: string, engine?: ImageEngine) {
     if (pageHidden()) return;
     const livePost = useStudio.getState().posts.find((item) => item.id === postId);
     const ids = chosenPersonaIds(livePost ?? { personaId: null });
@@ -1598,7 +1598,9 @@ function PostStudio({ postId }: { postId: string }) {
                           frame={viewing}
                           label={versionName(viewing.version)}
                           onGrok={
-                            viewing.status === "error" && viewing.gen?.provider === "cloudflare"
+                            viewing.status === "error" &&
+                            (viewing.gen?.provider === "cloudflare" ||
+                              viewing.gen?.provider === "cloudflare-schnell")
                               ? () => void retryOnGrok(viewing.id)
                               : undefined
                           }
@@ -2764,7 +2766,11 @@ function FaceMatchPanel({
         <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
           <div>
             <dt className="text-[13px] leading-[18px] text-muted">Provider</dt>
-            <dd className="text-sm font-semibold leading-5 text-ink">{gen.provider === "cloudflare" ? "Cloudflare" : "Grok"}</dd>
+            <dd className="text-sm font-semibold leading-5 text-ink">{gen.provider === "cloudflare"
+              ? "Cloudflare"
+              : gen.provider === "cloudflare-schnell"
+                ? "Cloudflare Free (FLUX.1 schnell)"
+                : "Grok"}</dd>
           </div>
           <div>
             <dt className="text-[13px] leading-[18px] text-muted">Model</dt>

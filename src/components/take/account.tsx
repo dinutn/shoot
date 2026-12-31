@@ -94,12 +94,19 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
   const setSensitivity = useAdmin((state) => state.setSensitivity);
   const setEngine = useAdmin((state) => state.setEngine);
   const [cloudflare, setCloudflare] = useState<boolean | null>(null);
+  const [schnell, setSchnell] = useState<boolean | null>(null);
   useEffect(() => {
     void refreshUsage();
     loadAdmin();
     void imageEngineStatus()
-      .then((status) => setCloudflare(status.cloudflare))
-      .catch(() => setCloudflare(false));
+      .then((status) => {
+        setCloudflare(status.cloudflare);
+        setSchnell(status.schnell);
+      })
+      .catch(() => {
+        setCloudflare(false);
+        setSchnell(false);
+      });
   }, [loadAdmin]);
   if (moving === "out") return <ExportSheet onClose={onClose} />;
   if (moving === "in") return <ImportSheet onClose={onClose} />;
@@ -144,7 +151,8 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
             <p className="text-sm font-semibold">Image engine</p>
             <p className="mt-1 text-[13px] leading-[18px] text-muted">
               Shoots use this. Grok is the default. Video, readings, and face cleanup stay on Grok.
-              The prompt and the reference photos are the same either way.
+              Grok and Cloudflare FLUX 3.1 get the same prompt and reference photos.
+              Cloudflare Free (FLUX.1 schnell) gets the prompt only, with no reference photos.
             </p>
             <div className="mt-2 grid gap-2" role="radiogroup" aria-label="Image engine">
               {(
@@ -157,9 +165,18 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
                       ? "FLUX 3.1. Enabled on the server."
                       : "Not enabled. It stays off until the server is tested and switched on.",
                   },
+                  {
+                    id: "cloudflare-schnell" as const,
+                    label: "Cloudflare Free (FLUX.1 schnell)",
+                    note: schnell
+                      ? "Text only, square 1024×1024, limited free daily quota. About 57 images a day fit in the account’s shared 10,000 free neurons (172.8 per image at 4 steps). Enabled on the server."
+                      : "Text only, square 1024×1024, limited free daily quota. Not enabled. It stays off until the server is switched on.",
+                  },
                 ]
               ).map((choice) => {
-                const blocked = choice.id === "cloudflare" && cloudflare !== true;
+                const blocked =
+                  (choice.id === "cloudflare" && cloudflare !== true) ||
+                  (choice.id === "cloudflare-schnell" && schnell !== true);
                 const on = engine === choice.id;
                 return (
                   <button
@@ -186,7 +203,8 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
                 );
               })}
             </div>
-            {engine === "cloudflare" && cloudflare !== true ? (
+            {(engine === "cloudflare" && cloudflare !== true) ||
+            (engine === "cloudflare-schnell" && schnell !== true) ? (
               <p className="mt-2 text-[13px] leading-[18px] text-danger">
                 Cloudflare is selected on this device, but the server has not enabled it. A shoot
                 will stop and will not switch to Grok by itself.

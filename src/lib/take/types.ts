@@ -824,7 +824,7 @@ export type FrameRefs = { sent: string[]; held: string[] };
 
 /** What the image service reported for one shoot. No secrets. */
 export type FrameGen = {
-  provider: "grok" | "cloudflare";
+  provider: "grok" | "cloudflare" | "cloudflare-schnell";
   model: string;
   id: string;
   /** US dollars. Null when the service did not report a price and no list price applies. */
@@ -840,7 +840,8 @@ export type FrameGen = {
 export function readFrameGen(value: unknown): FrameGen | undefined {
   if (!value || typeof value !== "object") return undefined;
   const raw = value as Partial<FrameGen>;
-  if (raw.provider !== "grok" && raw.provider !== "cloudflare") return undefined;
+  if (raw.provider !== "grok" && raw.provider !== "cloudflare" && raw.provider !== "cloudflare-schnell")
+    return undefined;
   if (typeof raw.model !== "string" || !raw.model.trim()) return undefined;
   const price = raw.price === "reported" || raw.price === "list" || raw.price === "unknown" ? raw.price : "unknown";
   const cost = typeof raw.cost === "number" && Number.isFinite(raw.cost) && raw.cost >= 0 ? Math.round(raw.cost * 10000) / 10000 : null;

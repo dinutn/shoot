@@ -85,3 +85,73 @@ export function cloudflareReady(): boolean {
     (process.env.CLOUDFLARE_API_TOKEN?.trim().length ?? 0) >= 20
   );
 }
+
+/**
+ * Cloudflare Free: FLUX.1 [schnell] on Workers AI. A separate engine from FLUX 3.1.
+ * REST: POST /accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell  body { prompt, steps }
+ * Text only: the model takes no reference images. Output is one square 1024x1024 JPEG, base64.
+ * It draws on the Workers AI neuron allowance, which is shared by the whole account and limited per day.
+ * CLOUDFLARE_SCHNELL_IMAGE=on or true switches it on, apart from the FLUX 3.1 switch.
+ */
+
+export const SCHNELL_MODEL = "@cf/black-forest-labs/flux-1-schnell";
+/** Default step count. Measured: 172.8 neurons per image at 4 steps, 326.4 at 8. */
+export const SCHNELL_STEPS = 4;
+/** Longest prompt the model accepts. */
+export const SCHNELL_PROMPT_LIMIT = 2048;
+/** Measured neurons per image, used only when the response has no cf-ai-neurons header. */
+export const SCHNELL_NEURONS: Record<4 | 8, number> = { 4: 172.8, 8: 326.4 };
+/** Workers AI price: $0.011 per 1,000 neurons, after the shared daily allowance. */
+export const NEURON_USD = 0.011 / 1000;
+
+export function schnellReady(): boolean {
+  return (
+    cloudflareFlagOn(process.env.CLOUDFLARE_SCHNELL_IMAGE) &&
+    /^[a-f0-9]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? "") &&
+    (process.env.CLOUDFLARE_API_TOKEN?.trim().length ?? 0) >= 20
+  );
+}
+
+/** Lines that carry STUDIO's clothing and sensitivity rules. They are never cut. */
+const SCHNELL_SAFETY =
+  /Sensitivity is |Sensitivity lock\.|Checklist\.|clothed fashion photograph|Do not generate nudity|Reference lock\.|Costume stays/;
+
+/** Lines that only make sense when reference pictures are attached. Schnell gets none. */
+const SCHNELL_IMAGE_ONLY = /^Image \d+ is |^Panel \d+ is |Reference roles/i;
+
+function clipWords(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  if (limit <= 1) return "";
+  const cut = text.slice(0, limit - 1);
+  const space = cut.lastIndexOf(" ");
+  return (space > limit * 0.6 ? cut.slice(0, space) : cut).trimEnd() + "…";
+}
+
+/**
+ * A prompt for schnell within 2,048 characters.
+ * The safety lines are kept whole. Only the descriptive lines are shortened, and lines that
+ * talk about attached pictures are dropped because no picture is sent.
+ */
+export function schnellPrompt(lines: string[], safety: string[]): string {
+  const clean = (items: string[]) =>
+    items.map((item) => item.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const kept = [...new Set(clean(safety))];
+  const fixed = kept.join(" ");
+  const seen = new Set(kept);
+  const descriptive = clean(lines).filter((line) => {
+    if (seen.has(line) || SCHNELL_SAFETY.test(line) || SCHNELL_IMAGE_ONLY.test(line)) return false;
+    seen.add(line);
+    return true;
+  });
+  const room = SCHNELL_PROMPT_LIMIT - fixed.length - (fixed ? 1 : 0);
+  const body = clipWords(descriptive.join(" "), room);
+  // If the safety text alone is too long it is still sent whole, never cut.
+  return body && fixed ? body + " " + fixed : body || fixed;
+}
+
+/** Neurons from the cf-ai-neurons response header, or null when it is missing or not a number. */
+export function neuronsOf(header: string | null): number | null {
+  if (header === null || header.trim() === "") return null;
+  const value = Number(header);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}

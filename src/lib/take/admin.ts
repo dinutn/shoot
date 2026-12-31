@@ -30,10 +30,15 @@ const BODY_KEY = "studio-body-edits";
 const LEVEL_KEY = "studio-sensitivity";
 const ENGINE_KEY = "studio-image-engine";
 
-export type ImageEngine = "grok" | "cloudflare";
+export type ImageEngine = "grok" | "cloudflare" | "cloudflare-schnell";
+
+/** Anything unknown, including an old saved value, falls back to Grok, the default. */
+export function normalizeEngine(value: unknown): ImageEngine {
+  return value === "cloudflare" || value === "cloudflare-schnell" ? value : "grok";
+}
 
 export function readEngine(): ImageEngine {
-  return stored(ENGINE_KEY) === "cloudflare" ? "cloudflare" : "grok";
+  return normalizeEngine(stored(ENGINE_KEY));
 }
 
 function forgetSecrets() {
@@ -136,7 +141,7 @@ export const useAdmin = create<{
     set({ sensitivity: next });
   },
   setEngine: (engine) => {
-    const next = engine === "cloudflare" ? "cloudflare" : "grok";
+    const next = normalizeEngine(engine);
     store(ENGINE_KEY, next);
     set({ engine: next });
   },

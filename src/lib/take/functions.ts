@@ -14,9 +14,23 @@ import {
   metaContent,
   pickBestImages,
 } from "@/lib/take/ig-parse";
-import { adaptShootPrompt, cloudflareReady, FLUX_LIST_USD, FLUX_MODEL, fluxBody } from "@/lib/take/cloudflare";
+import {
+  adaptShootPrompt,
+  cloudflareReady,
+  FLUX_LIST_USD,
+  FLUX_MODEL,
+  fluxBody,
+  NEURON_USD,
+  neuronsOf,
+  SCHNELL_MODEL,
+  SCHNELL_NEURONS,
+  SCHNELL_PROMPT_LIMIT,
+  SCHNELL_STEPS,
+  schnellPrompt,
+  schnellReady,
+} from "@/lib/take/cloudflare";
 import { SCENE_PARTS, SHOTS, bodyViewLabel, bustLook, bustShapeLabel, bustSolve, bustValues, bustWithPicture, defaultItemLine, defaultScaleLock, hipLook, modelSex, readScale, normalizeAperture, normalizeFraming, normalizeLens, normalizeLight, normalizeNatural, normalizePattern, normalizeRatio, normalizeShot, normalizeTime, readBodyForm, viewScore, type Analysis, type AspectId, type BodyForm, type DefaultScale, type FrameGen, type LightMode, type LightPattern, type LightRatio, type ModelSex, type NaturalLight, type ScenePartId, type TimeOfDay } from "@/lib/take/types";
-import { normalizeSensitivity, sensitivityLock, sensitivityText } from "@/lib/take/admin";
+import { normalizeEngine, normalizeSensitivity, sensitivityLock, sensitivityText } from "@/lib/take/admin";
 import { shotsFromReading } from "@/lib/take/shots";
 
 const UA =
@@ -878,7 +892,7 @@ function validateTake(input: unknown) {
     aperture: normalizeAperture(record.aperture),
     sensitivity: normalizeSensitivity(record.sensitivity),
     bustSend: record.bustSend === "prompt" ? "prompt" : "image",
-    engine: record.engine === "cloudflare" ? "cloudflare" : "grok",
+    engine: normalizeEngine(record.engine),
     interaction,
     people,
   };
@@ -2011,11 +2025,50 @@ async function renderTake(
     for (const value of values) sent.push(value);
   }
   lines.push(sensitivityLock(data.sensitivity));
-  const engine = data.engine === "cloudflare" ? "cloudflare" : "grok";
-  if (engine === "cloudflare") sent.push("Cloudflare");
+  const engine = normalizeEngine(data.engine);
+  if (engine === "cloudflare-schnell") {
+    // Schnell is text only. Every reference picture moves to "held", so none is reported as sent.
+    // Text that travels inside the prompt (camera settings, bust words and values) stays in "sent".
+    const inPrompt = (item: string) =>
+      item.startsWith("Camera ") || item.endsWith("bust, words") || item.startsWith("Bust values.");
+    held.push(...sent.filter((item) => !inPrompt(item)));
+    const kept = sent.filter(inPrompt);
+    sent.splice(0, sent.length, ...kept);
+    sent.push("Cloudflare Free (FLUX.1 schnell), text only");
+  } else if (engine === "cloudflare") sent.push("Cloudflare");
   else sent.push("Grok");
-  const prompt = adaptShootPrompt(engine, lines, detail);
+  const prompt =
+    engine === "cloudflare-schnell"
+      ? schnellPrompt(lines, [
+          sensitivityText(data.sensitivity),
+          sensitivityLock(data.sensitivity),
+          "The finished photograph is a clothed photograph. Do not generate nudity or a bare chest.",
+        ])
+      : adaptShootPrompt(engine, lines, detail);
   const started = Date.now();
+  if (engine === "cloudflare-schnell" && !schnellReady()) {
+    const error = coded(
+      "CF",
+      "Cloudflare Free (FLUX.1 schnell) is not enabled on the server. Nothing was charged. Choose Grok. This will not switch by itself.",
+    );
+    return {
+      ok: false,
+      error,
+      sent: shotRefs.sent,
+      held: shotRefs.held,
+      gen: {
+        provider: "cloudflare-schnell",
+        model: SCHNELL_MODEL,
+        id: "",
+        cost: null,
+        price: "unknown",
+        ms: 0,
+        ok: false,
+        retry: "none",
+        error,
+      },
+    };
+  }
   if (engine === "cloudflare" && !cloudflareReady()) {
     const error = coded(
       "CF",
@@ -2040,9 +2093,11 @@ async function renderTake(
     };
   }
   const photograph =
-    data.engine === "cloudflare"
-      ? await cloudflarePhotograph({ prompt, images, aspect: data.aspect })
-      : await editPhotograph({
+    engine === "cloudflare-schnell"
+      ? await schnellPhotograph(prompt)
+      : data.engine === "cloudflare"
+        ? await cloudflarePhotograph({ prompt, images, aspect: data.aspect })
+        : await editPhotograph({
           model: "grok-imagine-image-2.0",
           prompt,
           images: images.slice(0, 5).map((url) => ({ type: "image_url", url })),
@@ -2054,7 +2109,12 @@ async function renderTake(
         });
   const gen: FrameGen = {
     provider: engine,
-    model: engine === "cloudflare" ? FLUX_MODEL : "grok-imagine-image-2.0",
+    model:
+      engine === "cloudflare-schnell"
+        ? SCHNELL_MODEL
+        : engine === "cloudflare"
+          ? FLUX_MODEL
+          : "grok-imagine-image-2.0",
     id: photograph.id,
     cost: photograph.ok ? photograph.cost : null,
     price: photograph.ok ? photograph.price : "unknown",
@@ -2152,6 +2212,75 @@ function findCost(json: unknown): number | null {
 function headerId(headers: Headers, json: unknown): string {
   const header = headers.get("cf-aig-log-id") || headers.get("x-request-id") || "";
   return (header || requestIdOf(json)).slice(0, 80);
+}
+
+/** One attempt at a text-only photograph from FLUX.1 schnell. A failure stays a failure and never switches engines. */
+async function schnellPhotograph(prompt: string): Promise<ShotPhoto> {
+  const account = process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? "";
+  const token = process.env.CLOUDFLARE_API_TOKEN?.trim() ?? "";
+  let id = "";
+  const fail = (error: string, attempts: number): ShotPhoto => ({
+    ok: false,
+    error: (error + " This attempt was not counted. Shoot again with Grok if you want. This will not switch by itself.").slice(0, 420),
+    id,
+    attempts,
+    cost: null,
+    price: "unknown",
+  });
+  if (!schnellReady()) {
+    return fail(coded("CF", "Cloudflare Free (FLUX.1 schnell) is not enabled on the server. Nothing was charged. Choose Grok."), 0);
+  }
+  if (!prompt.trim() || prompt.length > SCHNELL_PROMPT_LIMIT) {
+    return fail(coded("CF", "The prompt for Cloudflare Free (FLUX.1 schnell) is empty or too long. Nothing was charged."), 0);
+  }
+  let response: Response;
+  try {
+    response = await fetch(
+      "https://api.cloudflare.com/client/v4/accounts/" + encodeURIComponent(account) + "/ai/run/" + SCHNELL_MODEL,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ prompt, steps: SCHNELL_STEPS }),
+        signal: AbortSignal.timeout(70_000),
+      },
+    );
+  } catch (error) {
+    return fail(coded("NET", errorMessage(error, "Cloudflare didn’t respond.")), 1);
+  }
+  id = headerId(response.headers, null);
+  try {
+    const text = await response.text();
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    id = headerId(response.headers, json);
+    if (!response.ok) {
+      const reason = cloudflareError(json) || "Cloudflare couldn’t make the photograph.";
+      return fail(coded(String(response.status), reason), 1);
+    }
+    const image = (json as { result?: { image?: unknown } } | null)?.result?.image;
+    if (typeof image !== "string" || !image.trim()) {
+      return fail(coded("EMPTY", "Cloudflare returned no photograph."), 1);
+    }
+    const neurons = neuronsOf(response.headers.get("cf-ai-neurons"));
+    return {
+      ok: true,
+      dataUrl: "data:image/jpeg;base64," + image.replace(/\s/g, ""),
+      id,
+      attempts: 1,
+      // List value from the neurons used. The shared daily allowance may cover it.
+      cost: Math.round((neurons ?? SCHNELL_NEURONS[SCHNELL_STEPS]) * NEURON_USD * 10000) / 10000,
+      price: neurons === null ? "list" : "reported",
+    };
+  } catch (error) {
+    return fail(coded("EMPTY", errorMessage(error, "Cloudflare returned no photograph.")), 1);
+  }
 }
 
 /** One attempt. A failure stays a failure. The user chooses whether to shoot again with Grok. */
@@ -2659,7 +2788,7 @@ export const suggestInteractions = createServerFn({ method: "POST" })
 
 export const imageEngineStatus = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(() => ({ grok: true as const, cloudflare: cloudflareReady() }));
+  .handler(() => ({ grok: true as const, cloudflare: cloudflareReady(), schnell: schnellReady() }));
 
 export const beginTake = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
