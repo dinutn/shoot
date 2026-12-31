@@ -1,6 +1,6 @@
 # STUDIO handoff (the app was called Shoot)
 
-Current build: **v166**. Cloudflare shoots read server keys only, stay off until CLOUDFLARE_IMAGE=on, and record provider, model, id, cost, time, and retry. A failed Cloudflare shoot does not switch to Grok. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds the studio redesign. Keep working on `studio-redesign` and merge into `main` only when the owner asks to publish. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
+Current build: **v166**. Cloudflare shoots read server keys only, stay off until CLOUDFLARE_IMAGE=on or CLOUDFLARE_IMAGE=true, and record provider, model, id, cost, time, and retry. A failed Cloudflare shoot does not switch to Grok. Repository: [dinutn/shoot](https://github.com/dinutn/shoot). `main` holds the studio redesign. Keep working on `studio-redesign` and merge into `main` only when the owner asks to publish. Increment `APP_VERSION` in [src/lib/take/version.ts](src/lib/take/version.ts) on every product change.
 
 Shoot photographs a saved person inside a reference scene. The persona supplies the face and the body. The main reference supplies the place, clothes, pose, expression, camera, framing, and lens, unless a switch replaces exactly one of those.
 

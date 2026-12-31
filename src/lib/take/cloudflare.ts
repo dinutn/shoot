@@ -4,7 +4,7 @@
  * REST: POST /accounts/{account_id}/ai/run  body { model, input }
  * Images: up to 10, each a URL or base64. List price: $0.01 per provider unit.
  * Credentials stay in CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.
- * CLOUDFLARE_IMAGE=on is the switch that allows shoots to use it.
+ * CLOUDFLARE_IMAGE=on or CLOUDFLARE_IMAGE=true is the switch that allows shoots to use it.
  */
 
 export const FLUX_MODEL = "black-forest-labs/flux-3.1-image";
@@ -72,9 +72,15 @@ export function adaptShootPrompt(engine: "grok" | "cloudflare", lines: string[],
   return short.length <= PROMPT_LIMIT ? short : `${short.slice(0, PROMPT_LIMIT - 1)}…`;
 }
 
+/** The activation flag accepts "on" or "true", ignoring surrounding spaces and letter case. */
+export function cloudflareFlagOn(value: string | undefined): boolean {
+  const flag = (value ?? "").trim().toLowerCase();
+  return flag === "on" || flag === "true";
+}
+
 export function cloudflareReady(): boolean {
   return (
-    process.env.CLOUDFLARE_IMAGE === "on" &&
+    cloudflareFlagOn(process.env.CLOUDFLARE_IMAGE) &&
     /^[a-f0-9]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? "") &&
     (process.env.CLOUDFLARE_API_TOKEN?.trim().length ?? 0) >= 20
   );
