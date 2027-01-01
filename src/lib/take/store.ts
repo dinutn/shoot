@@ -8,7 +8,7 @@ import { fileToJpegBlob } from "@/lib/take/images";
 import { seedSample } from "@/lib/take/sample";
 import { isSampleSpace } from "@/lib/take/space";
 import type { Frame, GrokSource, Persona, PersonaCostume, PhotoKind, Post, ReferenceImage, ScenePartId } from "@/lib/take/types";
-import { viewsFor, MAX_OVERRIDE_IMAGES, PHOTO_LIMIT, emptyCostume, emptyOverrides, normalizeAperture, normalizeBustSend, normalizeCostumes, normalizeDefaults, normalizeFraming, normalizeLens, normalizeLight, normalizeNatural, normalizeOverrides, normalizePattern, normalizeRatio, normalizeShot, normalizeTime, normalizeVoices, photoKind, readBodyForm, readFrameMeta, readFrameRefs, shotPictureCount } from "@/lib/take/types";
+import { viewsFor, MAX_OVERRIDE_IMAGES, PHOTO_LIMIT, emptyCostume, emptyOverrides, normalizeAperture, normalizeBustSend, normalizeCostumes, normalizeDefaults, normalizeFraming, normalizeLens, normalizeLight, normalizeNatural, normalizeOverrides, normalizePattern, normalizeRatio, normalizeShot, normalizeTime, normalizeVoices, photoKind, readBodyForm, readFrameGen, readFrameMeta, readFrameRefs, shotPictureCount } from "@/lib/take/types";
 
 /** Default shoot name: Shoot, then the day and the time. */
 export function shootTitle(when = Date.now()): string {
@@ -832,6 +832,7 @@ function numberFrames(frames: Frame[]): Frame[] {
       status: status === "casting" || status === "taking" ? "taking" : status === "error" ? "error" : "ready",
       meta: readFrameMeta(frame.meta),
       refs: readFrameRefs(frame.refs),
+      gen: readFrameGen(frame.gen),
     } as Frame;
   });
   if (prepared.every((frame) => frame.version > 0)) return prepared;

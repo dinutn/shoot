@@ -822,6 +822,41 @@ export type FrameStatus = "taking" | "ready" | "error";
 
 export type FrameRefs = { sent: string[]; held: string[] };
 
+/** What the image service reported for one shoot. No secrets. */
+export type FrameGen = {
+  provider: "grok" | "cloudflare";
+  model: string;
+  id: string;
+  /** US dollars. Null when the service did not report a price and no list price applies. */
+  cost: number | null;
+  /** reported = in the response. list = the published unit price. unknown = not charged or not stated. */
+  price: "reported" | "list" | "unknown";
+  ms: number;
+  ok: boolean;
+  retry: "none" | "once";
+  error: string;
+};
+
+export function readFrameGen(value: unknown): FrameGen | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Partial<FrameGen>;
+  if (raw.provider !== "grok" && raw.provider !== "cloudflare") return undefined;
+  if (typeof raw.model !== "string" || !raw.model.trim()) return undefined;
+  const price = raw.price === "reported" || raw.price === "list" || raw.price === "unknown" ? raw.price : "unknown";
+  const cost = typeof raw.cost === "number" && Number.isFinite(raw.cost) && raw.cost >= 0 ? Math.round(raw.cost * 10000) / 10000 : null;
+  return {
+    provider: raw.provider,
+    model: raw.model.trim().slice(0, 80),
+    id: typeof raw.id === "string" ? raw.id.trim().slice(0, 80) : "",
+    cost,
+    price,
+    ms: typeof raw.ms === "number" && Number.isFinite(raw.ms) ? Math.max(0, Math.round(raw.ms)) : 0,
+    ok: raw.ok === true,
+    retry: raw.retry === "once" ? "once" : "none",
+    error: typeof raw.error === "string" ? raw.error.trim().slice(0, 240) : "",
+  };
+}
+
 export function readFrameRefs(value: unknown): FrameRefs | undefined {
   if (!value || typeof value !== "object") return undefined;
   const record = value as { sent?: unknown; held?: unknown };
@@ -878,6 +913,8 @@ export type Frame = {
   meta?: FrameMetaLine[];
   /** Which reference pictures the model received, and which were left out. */
   refs?: FrameRefs;
+  /** What the image service reported. Missing on older photographs. */
+  gen?: FrameGen;
 };
 
 export const SCENE_PARTS = [

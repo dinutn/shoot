@@ -28,6 +28,22 @@ export type Sensitivity = (typeof SENSITIVITIES)[number]["id"];
 
 const BODY_KEY = "studio-body-edits";
 const LEVEL_KEY = "studio-sensitivity";
+const ENGINE_KEY = "studio-image-engine";
+
+export type ImageEngine = "grok" | "cloudflare";
+
+export function readEngine(): ImageEngine {
+  return stored(ENGINE_KEY) === "cloudflare" ? "cloudflare" : "grok";
+}
+
+function forgetSecrets() {
+  try {
+    localStorage.removeItem(spaceName("studio-cf-account"));
+    localStorage.removeItem(spaceName("studio-cf-token"));
+  } catch {
+    // Nothing to clear.
+  }
+}
 
 export function normalizeSensitivity(value: unknown): Sensitivity {
   if (value === "low" || value === "medium" || value === "high" || value === "off") return value;
@@ -93,13 +109,23 @@ export function sensitivityLock(level: Sensitivity): string {
 export const useAdmin = create<{
   bodyEdits: boolean;
   sensitivity: Sensitivity;
+  engine: ImageEngine;
   load: () => void;
   setBodyEdits: (on: boolean) => void;
   setSensitivity: (level: Sensitivity) => void;
+  setEngine: (engine: ImageEngine) => void;
 }>((set) => ({
   bodyEdits: true,
   sensitivity: "off",
-  load: () => set({ bodyEdits: readBodyEdits(), sensitivity: readSensitivity() }),
+  engine: "grok",
+  load: () => {
+    forgetSecrets();
+    set({
+      bodyEdits: readBodyEdits(),
+      sensitivity: readSensitivity(),
+      engine: readEngine(),
+    });
+  },
   setBodyEdits: (on) => {
     store(BODY_KEY, on ? "1" : "0");
     set({ bodyEdits: on });
@@ -108,5 +134,10 @@ export const useAdmin = create<{
     const next = normalizeSensitivity(level);
     store(LEVEL_KEY, next);
     set({ sensitivity: next });
+  },
+  setEngine: (engine) => {
+    const next = engine === "cloudflare" ? "cloudflare" : "grok";
+    store(ENGINE_KEY, next);
+    set({ engine: next });
   },
 }));

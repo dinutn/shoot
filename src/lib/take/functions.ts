@@ -14,7 +14,8 @@ import {
   metaContent,
   pickBestImages,
 } from "@/lib/take/ig-parse";
-import { SCENE_PARTS, SHOTS, bodyViewLabel, bustLook, bustShapeLabel, bustSolve, bustValues, bustWithPicture, defaultItemLine, defaultScaleLock, hipLook, modelSex, readScale, normalizeAperture, normalizeFraming, normalizeLens, normalizeLight, normalizeNatural, normalizePattern, normalizeRatio, normalizeShot, normalizeTime, readBodyForm, viewScore, type Analysis, type AspectId, type BodyForm, type DefaultScale, type LightMode, type LightPattern, type LightRatio, type ModelSex, type NaturalLight, type ScenePartId, type TimeOfDay } from "@/lib/take/types";
+import { adaptShootPrompt, cloudflareReady, FLUX_LIST_USD, FLUX_MODEL, fluxBody } from "@/lib/take/cloudflare";
+import { SCENE_PARTS, SHOTS, bodyViewLabel, bustLook, bustShapeLabel, bustSolve, bustValues, bustWithPicture, defaultItemLine, defaultScaleLock, hipLook, modelSex, readScale, normalizeAperture, normalizeFraming, normalizeLens, normalizeLight, normalizeNatural, normalizePattern, normalizeRatio, normalizeShot, normalizeTime, readBodyForm, viewScore, type Analysis, type AspectId, type BodyForm, type DefaultScale, type FrameGen, type LightMode, type LightPattern, type LightRatio, type ModelSex, type NaturalLight, type ScenePartId, type TimeOfDay } from "@/lib/take/types";
 import { normalizeSensitivity, sensitivityLock, sensitivityText } from "@/lib/take/admin";
 import { shotsFromReading } from "@/lib/take/shots";
 
@@ -877,6 +878,7 @@ function validateTake(input: unknown) {
     aperture: normalizeAperture(record.aperture),
     sensitivity: normalizeSensitivity(record.sensitivity),
     bustSend: record.bustSend === "prompt" ? "prompt" : "image",
+    engine: record.engine === "cloudflare" ? "cloudflare" : "grok",
     interaction,
     people,
   };
@@ -1563,7 +1565,10 @@ async function readPictureVariables(data: TakeInput): Promise<PictureRead> {
 
 async function renderTake(
   data: TakeInput,
-): Promise<{ ok: true; dataUrl: string; sent: string[]; held: string[] } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; dataUrl: string; sent: string[]; held: string[]; gen: FrameGen }
+  | { ok: false; error: string; sent: string[]; held: string[]; gen: FrameGen }
+> {
   const continuing = Boolean(data.anchorDataUrl);
   let read: PictureRead | null = null;
   if (!continuing) {
@@ -2006,19 +2011,60 @@ async function renderTake(
     for (const value of values) sent.push(value);
   }
   lines.push(sensitivityLock(data.sensitivity));
-  const payload = {
-    model: "grok-imagine-image-2.0",
-    prompt: lines.join(" "),
-    images: images.slice(0, 5).map((url) => ({ type: "image_url", url })),
-    aspect_ratio: data.aspect,
-    resolution: "1k",
-    quality: "low",
-    response_format: "b64_json",
-    n: 1,
+  const engine = data.engine === "cloudflare" ? "cloudflare" : "grok";
+  if (engine === "cloudflare") sent.push("Cloudflare");
+  else sent.push("Grok");
+  const prompt = adaptShootPrompt(engine, lines, detail);
+  const started = Date.now();
+  if (engine === "cloudflare" && !cloudflareReady()) {
+    const error = coded(
+      "CF",
+      "Cloudflare is not enabled on the server. Nothing was charged. Choose Grok, or turn it on after a test. This will not switch by itself.",
+    );
+    return {
+      ok: false,
+      error,
+      sent: shotRefs.sent,
+      held: shotRefs.held,
+      gen: {
+        provider: "cloudflare",
+        model: FLUX_MODEL,
+        id: "",
+        cost: null,
+        price: "unknown",
+        ms: 0,
+        ok: false,
+        retry: "none",
+        error,
+      },
+    };
+  }
+  const photograph =
+    data.engine === "cloudflare"
+      ? await cloudflarePhotograph({ prompt, images, aspect: data.aspect })
+      : await editPhotograph({
+          model: "grok-imagine-image-2.0",
+          prompt,
+          images: images.slice(0, 5).map((url) => ({ type: "image_url", url })),
+          aspect_ratio: data.aspect,
+          resolution: "1k",
+          quality: "low",
+          response_format: "b64_json",
+          n: 1,
+        });
+  const gen: FrameGen = {
+    provider: engine,
+    model: engine === "cloudflare" ? FLUX_MODEL : "grok-imagine-image-2.0",
+    id: photograph.id,
+    cost: photograph.ok ? photograph.cost : null,
+    price: photograph.ok ? photograph.price : "unknown",
+    ms: Date.now() - started,
+    ok: photograph.ok,
+    retry: photograph.attempts > 1 ? "once" : "none",
+    error: photograph.ok ? "" : photograph.error,
   };
-  const first = await editPhotograph(payload);
-  if (!first.ok) return first;
-  return { ok: true, dataUrl: first.dataUrl, sent: shotRefs.sent, held: shotRefs.held };
+  if (!photograph.ok) return { ok: false, error: photograph.error, sent: shotRefs.sent, held: shotRefs.held, gen };
+  return { ok: true, dataUrl: photograph.dataUrl, sent: shotRefs.sent, held: shotRefs.held, gen };
 }
 
 function interactionLine(value: string): string {
@@ -2033,6 +2079,167 @@ function interactionLine(value: string): string {
   return lines[value] ?? `Interaction between the personas: ${value}. Costume, place, and light stay the reference. Faces and bodies stay the personas.`;
 }
 
+function cloudflareError(json: unknown): string {
+  if (!json || typeof json !== "object") return "";
+  const record = json as { errors?: { message?: string }[]; error?: { message?: string } | string; message?: string };
+  const listed = record.errors?.find((item) => item?.message)?.message;
+  if (listed) return listed;
+  if (typeof record.error === "string") return record.error;
+  if (record.error && typeof record.error === "object" && record.error.message) return record.error.message;
+  return typeof record.message === "string" ? record.message : "";
+}
+
+function cloudflareImage(value: unknown, depth = 0): string | null {
+  if (depth > 6 || value == null) return null;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text.startsWith("data:image/")) return text;
+    if (text.startsWith("https://")) return text;
+    if (text.length > 800 && /^[A-Za-z0-9+/=\s]+$/.test(text.slice(0, 120))) {
+      return `data:image/jpeg;base64,${text.replace(/\s/g, "")}`;
+    }
+    return null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = cloudflareImage(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["b64_json", "image", "url", "output"]) {
+      if (!(key in record)) continue;
+      const found = cloudflareImage(record[key], depth + 1);
+      if (found) return found;
+    }
+    for (const item of Object.values(record)) {
+      const found = cloudflareImage(item, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+async function cloudflareDataUrl(found: string): Promise<string> {
+  if (found.startsWith("data:image/")) return found;
+  const response = await fetch(found, { signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error("Couldn’t download the Cloudflare photograph.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.byteLength) throw new Error("Cloudflare returned an empty photograph.");
+  const mime = (response.headers.get("content-type") ?? "image/jpeg").split(";")[0] || "image/jpeg";
+  return bytesToDataUrl(bytes, mime.startsWith("image/") ? mime : "image/jpeg");
+}
+
+/** One shoot photograph from Cloudflare. The prompt and references are the same ones Grok would get. */
+type ShotPhoto =
+  | { ok: true; dataUrl: string; id: string; attempts: number; cost: number | null; price: "reported" | "list" | "unknown" }
+  | { ok: false; error: string; id: string; attempts: number; cost: null; price: "unknown" };
+
+function money(value: unknown): number | null {
+  const number = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(number) || number < 0 || number > 100) return null;
+  return Math.round(number * 10000) / 10000;
+}
+
+function findCost(json: unknown): number | null {
+  if (!json || typeof json !== "object") return null;
+  const record = json as { cost?: unknown; usage?: { cost?: unknown; total_cost?: unknown } };
+  return money(record.usage?.cost) ?? money(record.usage?.total_cost) ?? money(record.cost);
+}
+
+function headerId(headers: Headers, json: unknown): string {
+  const header = headers.get("cf-aig-log-id") || headers.get("x-request-id") || "";
+  return (header || requestIdOf(json)).slice(0, 80);
+}
+
+/** One attempt. A failure stays a failure. The user chooses whether to shoot again with Grok. */
+async function cloudflarePhotograph(input: {
+  prompt: string;
+  images: string[];
+  aspect: string;
+}): Promise<ShotPhoto> {
+  const account = process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? "";
+  const token = process.env.CLOUDFLARE_API_TOKEN?.trim() ?? "";
+  if (!cloudflareReady()) {
+    return {
+      ok: false,
+      error: coded("CF", "Cloudflare is not enabled on the server. Nothing was charged. Choose Grok. This will not switch by itself."),
+      id: "",
+      attempts: 0,
+      cost: null,
+      price: "unknown",
+    };
+  }
+  let response: Response;
+  try {
+    response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai/run`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(fluxBody(input.prompt, input.images.slice(0, 10), input.aspect)),
+      signal: AbortSignal.timeout(70_000),
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      error: coded(
+        "NET",
+        `${errorMessage(error, "Cloudflare didn’t respond.")} This attempt was not counted. Shoot again with Grok if you want. This will not switch by itself.`,
+      ),
+      id: "",
+      attempts: 1,
+      cost: null,
+      price: "unknown",
+    };
+  }
+  const id = headerId(response.headers, null);
+  const type = (response.headers.get("content-type") ?? "").split(";")[0] || "";
+  const fail = (error: string): ShotPhoto => ({
+    ok: false,
+    error: `${error} This attempt was not counted. Shoot again with Grok if you want. This will not switch by itself.`.slice(0, 420),
+    id,
+    attempts: 1,
+    cost: null,
+    price: "unknown",
+  });
+  try {
+    if (type.startsWith("image/")) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!response.ok || !bytes.byteLength) return fail(coded(String(response.status), "Cloudflare returned no photograph."));
+      return { ok: true, dataUrl: bytesToDataUrl(bytes, type), id: headerId(response.headers, null), attempts: 1, cost: FLUX_LIST_USD, price: "list" };
+    }
+    const text = await response.text();
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    const seen = headerId(response.headers, json);
+    if (!response.ok) {
+      const reason = cloudflareError(json) || "Cloudflare couldn’t make the photograph.";
+      return { ...fail(coded(String(response.status), reason)), id: seen };
+    }
+    const found = cloudflareImage(json);
+    if (!found) return { ...fail(coded("EMPTY", "Cloudflare returned no photograph.")), id: seen };
+    const reported = findCost(json);
+    return {
+      ok: true,
+      dataUrl: await cloudflareDataUrl(found),
+      id: seen,
+      attempts: 1,
+      cost: reported ?? FLUX_LIST_USD,
+      price: reported == null ? "list" : "reported",
+    };
+  } catch (error) {
+    return fail(coded("EMPTY", errorMessage(error, "Cloudflare returned no photograph.")));
+  }
+}
+
 async function editPhotograph(payload: {
   model: string;
   prompt: string;
@@ -2042,44 +2249,49 @@ async function editPhotograph(payload: {
   quality: string;
   response_format: string;
   n: number;
-}): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
-  let result = await xai("/images/edits", payload, 45_000);
+}): Promise<ShotPhoto> {
+  let attempts = 0;
+  const call = (body: unknown) => {
+    attempts += 1;
+    return xai("/images/edits", body, 45_000);
+  };
+  let result = await call(payload);
   if (!result.ok && /GEN-429|GEN-5\d\d|fetch failed|GEN-NET/i.test(result.error)) {
     await new Promise((resolve) => setTimeout(resolve, 800));
-    result = await xai("/images/edits", payload, 45_000);
+    result = await call(payload);
   }
   if (!result.ok && /content-moderated|moderat/i.test(result.error)) {
-    result = await xai(
-      "/images/edits",
-      {
-        ...payload,
-        prompt: `${payload.prompt} Fully clothed. The costume covers the chest. Non-explicit. No nudity and no bare chest.`,
-      },
-      45_000,
-    );
+    result = await call({
+      ...payload,
+      prompt: `${payload.prompt} Fully clothed. The costume covers the chest. Non-explicit. No nudity and no bare chest.`,
+    });
   }
   if (!result.ok && /response_format|unknown|invalid/i.test(result.error)) {
     const { response_format: _ignored, ...rest } = payload;
-    result = await xai("/images/edits", rest, 45_000);
+    result = await call(rest);
   }
+  const blank = { id: "", attempts, cost: null as null, price: "unknown" as const };
   if (!result || !("ok" in result)) {
-    return { ok: false, error: coded("NET", "The image service timed out before the photograph was finished.") };
+    return { ok: false, error: coded("NET", "The image service timed out before the photograph was finished."), ...blank };
   }
   if (!result.ok) {
     if (result.error.startsWith("GEN-")) {
       const code = result.error.slice(4, result.error.indexOf(" ")) || "FAIL";
-      return { ok: false, error: coded(code, result.error) };
+      return { ok: false, error: coded(code, result.error), ...blank };
     }
     const policy = /moderat|policy|safety|not allowed|violate/i.test(result.error);
     return {
       ok: false,
       error: coded(policy ? "POLICY" : "FAIL", policy ? "That frame was refused. Try another reference or a plainer note." : result.error),
+      ...blank,
     };
   }
+  const reported = findCost(result.json);
+  const done = { id: requestIdOf(result.json), attempts, cost: reported, price: reported == null ? ("unknown" as const) : ("reported" as const) };
   try {
-    return { ok: true, dataUrl: await imageJsonToDataUrl(result.json) };
+    return { ok: true, dataUrl: await imageJsonToDataUrl(result.json), ...done };
   } catch (error) {
-    return { ok: false, error: coded("EMPTY", errorMessage(error, "The image service returned no photograph.")) };
+    return { ok: false, error: coded("EMPTY", errorMessage(error, "The image service returned no photograph.")), ...blank };
   }
 }
 
@@ -2280,8 +2492,8 @@ export const readShotList = createServerFn({ method: "POST" })
 
 type ShootJob =
   | { status: "running"; at: number }
-  | { status: "ready"; dataUrl: string; sent: string[]; held: string[]; at: number }
-  | { status: "error"; error: string; at: number }
+  | { status: "ready"; dataUrl: string; sent: string[]; held: string[]; gen: FrameGen; at: number }
+  | { status: "error"; error: string; gen: FrameGen | null; at: number }
   | { status: "stopped"; at: number };
 
 const shootJobs: Map<string, ShootJob> = ((globalThis as { __takeJobs?: Map<string, ShootJob> }).__takeJobs ??= new Map());
@@ -2445,6 +2657,10 @@ export const suggestInteractions = createServerFn({ method: "POST" })
     }
   });
 
+export const imageEngineStatus = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(() => ({ grok: true as const, cloudflare: cloudflareReady() }));
+
 export const beginTake = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(validateTake)
@@ -2476,14 +2692,14 @@ export const beginTake = createServerFn({ method: "POST" })
           shootJobs.set(
             key,
             result.ok
-              ? { status: "ready", dataUrl: result.dataUrl, sent: result.sent ?? [], held: result.held ?? [], at: Date.now() }
-              : { status: "error", error: result.error, at: Date.now() },
+              ? { status: "ready", dataUrl: result.dataUrl, sent: result.sent ?? [], held: result.held ?? [], gen: result.gen, at: Date.now() }
+              : { status: "error", error: result.error, gen: result.gen, at: Date.now() },
           );
         })
         .catch(async (error: unknown) => {
           await refund(context.userId, jobId).catch(() => undefined);
           if (shootJobs.get(key)?.status === "stopped") return;
-          shootJobs.set(key, { status: "error", error: coded("FAIL", errorMessage(error, "The shoot didn’t come back.")), at: Date.now() });
+          shootJobs.set(key, { status: "error", error: coded("FAIL", errorMessage(error, "The shoot didn’t come back.")), gen: null, at: Date.now() });
         });
     }, 0);
     return { ok: true as const, jobId };
@@ -2518,8 +2734,8 @@ export const readTake = createServerFn({ method: "POST" })
     if (!job) return { missing: true as const };
     if (job.status === "running") return { status: "running" as const };
     if (job.status === "stopped") return { status: "stopped" as const };
-    if (job.status === "ready") return { status: "ready" as const, dataUrl: job.dataUrl, sent: job.sent, held: job.held };
-    return { status: "error" as const, error: job.error };
+    if (job.status === "ready") return { status: "ready" as const, dataUrl: job.dataUrl, sent: job.sent, held: job.held, gen: job.gen };
+    return { status: "error" as const, error: job.error, gen: job.gen };
   });
 
 function requestIdOf(json: unknown): string {

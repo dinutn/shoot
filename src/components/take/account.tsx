@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Sheet, Switch } from "@/components/take/parts";
 import { SENSITIVITIES, useAdmin } from "@/lib/take/admin";
+import { imageEngineStatus } from "@/lib/take/functions";
 import { ExportSheet, ImportSheet } from "@/components/take/transfer";
 import { Button } from "@/components/ui/button";
 import { authEnabled, signOut } from "@/lib/auth/client";
@@ -87,12 +88,18 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
   const [moving, setMoving] = useState<"" | "out" | "in">("");
   const bodyEdits = useAdmin((state) => state.bodyEdits);
   const sensitivity = useAdmin((state) => state.sensitivity);
+  const engine = useAdmin((state) => state.engine);
   const loadAdmin = useAdmin((state) => state.load);
   const setBodyEdits = useAdmin((state) => state.setBodyEdits);
   const setSensitivity = useAdmin((state) => state.setSensitivity);
+  const setEngine = useAdmin((state) => state.setEngine);
+  const [cloudflare, setCloudflare] = useState<boolean | null>(null);
   useEffect(() => {
     void refreshUsage();
     loadAdmin();
+    void imageEngineStatus()
+      .then((status) => setCloudflare(status.cloudflare))
+      .catch(() => setCloudflare(false));
   }, [loadAdmin]);
   if (moving === "out") return <ExportSheet onClose={onClose} />;
   if (moving === "in") return <ImportSheet onClose={onClose} />;
@@ -133,6 +140,59 @@ function AccountSheet({ user, onClose }: { user: AppUser; onClose: () => void })
             on={bodyEdits}
             onToggle={() => setBodyEdits(!bodyEdits)}
           />
+          <div>
+            <p className="text-sm font-semibold">Image engine</p>
+            <p className="mt-1 text-[13px] leading-[18px] text-muted">
+              Shoots use this. Grok is the default. Video, readings, and face cleanup stay on Grok.
+              The prompt and the reference photos are the same either way.
+            </p>
+            <div className="mt-2 grid gap-2" role="radiogroup" aria-label="Image engine">
+              {(
+                [
+                  { id: "grok" as const, label: "Grok", note: "Imagine. Uses your Grok credits." },
+                  {
+                    id: "cloudflare" as const,
+                    label: "Cloudflare",
+                    note: cloudflare
+                      ? "FLUX 3.1. Enabled on the server."
+                      : "Not enabled. It stays off until the server is tested and switched on.",
+                  },
+                ]
+              ).map((choice) => {
+                const blocked = choice.id === "cloudflare" && cloudflare !== true;
+                const on = engine === choice.id;
+                return (
+                  <button
+                    key={choice.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    disabled={blocked}
+                    onClick={() => {
+                      if (!blocked) setEngine(choice.id);
+                    }}
+                    className="flex items-start gap-3 rounded-md py-1 text-left disabled:opacity-50"
+                  >
+                    <span
+                      className={`mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border-2 ${on ? "border-ink" : "border-[#8a8a8a]"}`}
+                    >
+                      {on ? <span className="size-2.5 rounded-full bg-ink" /> : null}
+                    </span>
+                    <span>
+                      <span className="block text-sm font-semibold">{choice.label}</span>
+                      <span className="mt-0.5 block text-[13px] leading-[18px] text-muted">{choice.note}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {engine === "cloudflare" && cloudflare !== true ? (
+              <p className="mt-2 text-[13px] leading-[18px] text-danger">
+                Cloudflare is selected on this device, but the server has not enabled it. A shoot
+                will stop and will not switch to Grok by itself.
+              </p>
+            ) : null}
+          </div>
           <div>
             <p className="text-sm font-semibold">Content sensitivity</p>
             <p className="mt-1 text-[13px] leading-[18px] text-muted">

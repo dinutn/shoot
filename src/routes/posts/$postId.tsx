@@ -48,7 +48,7 @@ import {
 } from "@/lib/take/images";
 import { readStep, useCurrentShoot, type Step, useKind } from "@/lib/take/current";
 import { shootTitle, isDefaultShootTitle, useStudio } from "@/lib/take/store";
-import { readSensitivity, SENSITIVITIES, useAdmin } from "@/lib/take/admin";
+import { readEngine, readSensitivity, SENSITIVITIES, useAdmin } from "@/lib/take/admin";
 import { readBodyShape } from "@/lib/take/shape";
 import { onResume } from "@/lib/take/resume";
 import {
@@ -469,7 +469,7 @@ function PostStudio({ postId }: { postId: string }) {
     else if (failed) setNotice(`Added ${added}. ${failed} couldn’t be read.`);
   }
 
-  async function runTake(frame: Frame, sceneBlobId: string) {
+  async function runTake(frame: Frame, sceneBlobId: string, engine?: "grok" | "cloudflare") {
     if (pageHidden()) return;
     const livePost = useStudio.getState().posts.find((item) => item.id === postId);
     const ids = chosenPersonaIds(livePost ?? { personaId: null });
@@ -706,6 +706,7 @@ function PostStudio({ postId }: { postId: string }) {
         aperture: livePost?.aperture ?? null,
         sensitivity: livePost?.sensitivity ?? readSensitivity(),
         bustSend: livePost?.bustSend === "prompt" ? "prompt" : "image",
+        engine: engine ?? readEngine(),
       };
       const stored = useStudio
         .getState()
@@ -786,6 +787,7 @@ function PostStudio({ postId }: { postId: string }) {
               status.sent?.length || status.held?.length
                 ? { sent: status.sent ?? [], held: status.held ?? [] }
                 : undefined,
+            gen: status.gen ?? undefined,
             meta: [
               {
                 label: "Time",
@@ -802,7 +804,11 @@ function PostStudio({ postId }: { postId: string }) {
           return;
         }
         if (status && "error" in status && status.error) {
-          await patchFrame(postId, frame.id, { status: "error", error: status.error });
+          await patchFrame(postId, frame.id, {
+            status: "error",
+            error: status.error,
+            gen: "gen" in status ? status.gen ?? undefined : undefined,
+          });
           return;
         }
         await sleep(400);
@@ -1082,6 +1088,33 @@ function PostStudio({ postId }: { postId: string }) {
     setError("");
     await addFrame(postId, next);
     await runTake(next, reference?.blobId ?? "");
+    setBusyFrame(null);
+  }
+
+  async function retryOnGrok(frameId: string) {
+    const live = useStudio.getState().posts.find((item) => item.id === postId);
+    const frame = live?.frames.find((item) => item.id === frameId);
+    const reference = live?.references.find((item) => item.id === frame?.referenceId);
+    if (!live || !frame || (!reference && !frame.fromFrameId)) {
+      setError("That reference was removed, so this photo can’t be shot again.");
+      return;
+    }
+    const next: Frame = {
+      id: crypto.randomUUID(),
+      referenceId: frame.referenceId,
+      note: frame.note,
+      aspect: frame.aspect,
+      blobId: null,
+      status: "taking",
+      createdAt: Date.now(),
+      startedAt: Date.now(),
+      version: nextVersion(live.frames),
+      fromFrameId: frame.fromFrameId,
+    };
+    setBusyFrame(next.id);
+    setError("");
+    await addFrame(postId, next);
+    await runTake(next, reference?.blobId ?? "", "grok");
     setBusyFrame(null);
   }
 
@@ -1561,7 +1594,15 @@ function PostStudio({ postId }: { postId: string }) {
                           );
                         }}
                       >
-                        <FramePicture frame={viewing} label={versionName(viewing.version)} />
+                        <FramePicture
+                          frame={viewing}
+                          label={versionName(viewing.version)}
+                          onGrok={
+                            viewing.status === "error" && viewing.gen?.provider === "cloudflare"
+                              ? () => void retryOnGrok(viewing.id)
+                              : undefined
+                          }
+                        />
                         {viewing.status === "ready" && viewing.blobId ? (
                           <KeepButton
                             on={viewing.keep !== false}
@@ -2587,7 +2628,15 @@ function ShootProgress({ startedAt, label }: { startedAt?: number; label: string
   );
 }
 
-function FramePicture({ frame, label }: { frame: Frame; label: string }) {
+function FramePicture({
+  frame,
+  label,
+  onGrok,
+}: {
+  frame: Frame;
+  label: string;
+  onGrok?: () => void;
+}) {
   if (frame.status === "taking") {
     return (
       <div
@@ -2608,8 +2657,19 @@ function FramePicture({ frame, label }: { frame: Frame; label: string }) {
       />
     );
   return (
-    <div className="flex min-h-64 w-full items-center justify-center bg-paper-2 px-6 text-center text-sm font-semibold leading-5 text-danger">
-      {frame.error || "This photo didn’t come back."}
+    <div className="flex min-h-64 w-full flex-col items-center justify-center gap-3 bg-paper-2 px-6 py-8 text-center">
+      <p className="text-sm font-semibold leading-5 text-danger">
+        {frame.error || "This photo didn’t come back."}
+      </p>
+      {onGrok ? (
+        <button
+          type="button"
+          onClick={onGrok}
+          className="rounded-md border border-line bg-card px-3 py-2 text-sm font-semibold"
+        >
+          Shoot this with Grok
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -2641,6 +2701,9 @@ function FaceMatchPanel({
     : [{ label: "Photograph", value: frame.blobId ? "Reading the photograph…" : "No photograph yet.", wide: true as const }];
   const sent = frame.refs?.sent ?? [];
   const held = frame.refs?.held ?? [];
+  const gen = frame.gen;
+  const cost =
+    !gen || gen.cost == null ? "Not reported" : gen.price === "list" ? `List price $${gen.cost.toFixed(2)}` : `$${gen.cost.toFixed(2)}`;
   return (
     <Panel>
       <h2 className="text-base font-semibold leading-5">Details</h2>
@@ -2697,6 +2760,38 @@ function FaceMatchPanel({
           </div>
         ))}
       </dl>
+      {gen ? (
+        <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
+          <div>
+            <dt className="text-[13px] leading-[18px] text-muted">Provider</dt>
+            <dd className="text-sm font-semibold leading-5 text-ink">{gen.provider === "cloudflare" ? "Cloudflare" : "Grok"}</dd>
+          </div>
+          <div>
+            <dt className="text-[13px] leading-[18px] text-muted">Model</dt>
+            <dd className="text-sm font-semibold leading-5 text-ink">{gen.model}</dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-[13px] leading-[18px] text-muted">Generation</dt>
+            <dd className="text-sm font-semibold leading-5 text-ink">{gen.id || "Not returned"}</dd>
+          </div>
+          <div>
+            <dt className="text-[13px] leading-[18px] text-muted">Cost</dt>
+            <dd className="text-sm font-semibold leading-5 text-ink">{cost}</dd>
+          </div>
+          <div>
+            <dt className="text-[13px] leading-[18px] text-muted">Time</dt>
+            <dd className="text-sm font-semibold leading-5 text-ink">{(gen.ms / 1000).toFixed(1)}s</dd>
+          </div>
+          <div>
+            <dt className="text-[13px] leading-[18px] text-muted">Retry</dt>
+            <dd className="text-sm font-semibold leading-5 text-ink">{gen.retry === "once" ? "Retried" : "None"}</dd>
+          </div>
+          <div>
+            <dt className="text-[13px] leading-[18px] text-muted">Result</dt>
+            <dd className="text-sm font-semibold leading-5 text-ink">{gen.ok ? "Finished" : "Failed"}</dd>
+          </div>
+        </dl>
+      ) : null}
       <h3 className="mt-4 text-sm font-semibold leading-5">Sent</h3>
       {sent.length ? (
         <ul className="mt-1 grid gap-1">
